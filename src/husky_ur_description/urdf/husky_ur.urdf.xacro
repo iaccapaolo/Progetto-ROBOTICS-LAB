@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<robot name="husky_ur" xmlns:xacro="http://ros.org/wiki/xacro">
+
+  <!-- Arguments read by the Clearpath A200 macro.
+       Declared here first, so our defaults win over the ones in a200.urdf.xacro. -->
+  <xacro:arg name="is_sim" default="true"/>
+  <xacro:arg name="namespace" default=""/>
+  <xacro:arg name="gazebo_controllers" default="$(find husky_ur_description)/config/controllers.yaml"/>
+
+  <!-- Husky (A200) mobile base from Clearpath, used unchanged -->
+  <xacro:include filename="$(find clearpath_platform_description)/urdf/a200/a200.urdf.xacro"/>
+  <xacro:a200/>
+
+</robot>

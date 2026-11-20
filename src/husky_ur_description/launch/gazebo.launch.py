@@ -1,0 +1,94 @@
+import os
+
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import (DeclareLaunchArgument, IncludeLaunchDescription,
+                            RegisterEventHandler, SetEnvironmentVariable)
+from launch.event_handlers import OnProcessExit
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import Command, LaunchConfiguration, PathJoinSubstitution
+from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
+from launch_ros.substitutions import FindPackageShare
+
+
+def generate_launch_description():
+    declared_arguments = [
+        DeclareLaunchArgument('gz_args', default_value='-r -v 1 empty.sdf',
+                              description='Arguments for gz_sim'),
+    ]
+
+    pkg_share = get_package_share_directory('husky_ur_description')
+    xacro_file = os.path.join(pkg_share, 'urdf', 'husky_ur.urdf.xacro')
+
+    # value_type=str: the xacro output is passed as a plain string, not parsed as YAML
+    robot_description = {
+        'robot_description': ParameterValue(Command(['xacro ', xacro_file]), value_type=str)
+    }
+
+    # The Clearpath meshes use package:// URIs: Gazebo finds them only if every
+    # package's share/ folder is in its resource path (same approach as clearpath_gz)
+    share_paths = [os.path.join(p, 'share') for p in os.environ['AMENT_PREFIX_PATH'].split(':')]
+    gz_resource_path = SetEnvironmentVariable('IGN_GAZEBO_RESOURCE_PATH', ':'.join(share_paths))
+
+    robot_state_publisher_node = Node(
+        package='robot_state_publisher',
+        executable='robot_state_publisher',
+        output='both',
+        parameters=[robot_description, {'use_sim_time': True}],
+        # The Clearpath plugin publishes the joint states on /platform/joint_states
+        remappings=[('joint_states', '/platform/joint_states')],
+    )
+
+    gazebo_ignition = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            [PathJoinSubstitution([FindPackageShare('ros_gz_sim'), 'launch', 'gz_sim.launch.py'])]),
+        launch_arguments={'gz_args': LaunchConfiguration('gz_args')}.items(),
+    )
+
+    gz_spawn_entity = Node(
+        package='ros_gz_sim',
+        executable='create',
+        output='screen',
+        arguments=['-topic', 'robot_description',
+                   '-name', 'husky_ur',
+                   '-z', '0.3',
+                   '-allow_renaming', 'true'],
+    )
+
+    # Simulated clock from Gazebo to ROS, needed by every node with use_sim_time
+    clock_bridge = Node(
+        package='ros_gz_bridge',
+        executable='parameter_bridge',
+        arguments=['/clock@rosgraph_msgs/msg/Clock[ignition.msgs.Clock'],
+        output='screen',
+    )
+
+    joint_state_broadcaster = Node(
+        package='controller_manager',
+        executable='spawner',
+        arguments=['joint_state_broadcaster', '--controller-manager', '/controller_manager'],
+    )
+
+    platform_velocity_controller = Node(
+        package='controller_manager',
+        executable='spawner',
+        arguments=['platform_velocity_controller', '--controller-manager', '/controller_manager'],
+    )
+
+    # Start the controllers only after the robot has been spawned in Gazebo
+    delay_controllers = RegisterEventHandler(
+        event_handler=OnProcessExit(
+            target_action=gz_spawn_entity,
+            on_exit=[joint_state_broadcaster, platform_velocity_controller],
+        )
+    )
+
+    return LaunchDescription(declared_arguments + [
+        gz_resource_path,
+        robot_state_publisher_node,
+        gazebo_ignition,
+        gz_spawn_entity,
+        clock_bridge,
+        delay_controllers,
+    ])
