@@ -76,13 +76,20 @@ def generate_launch_description():
         arguments=['platform_velocity_controller', '--controller-manager', '/controller_manager'],
     )
 
+    arm_trajectory_controller = Node(
+        package='controller_manager',
+        executable='spawner',
+        arguments=['arm_trajectory_controller', '--controller-manager', '/controller_manager'],
+    )
+
     # Start the controllers only after the robot has been spawned in Gazebo
     delay_controllers = RegisterEventHandler(
         event_handler=OnProcessExit(
             target_action=gz_spawn_entity,
-            on_exit=[joint_state_broadcaster, platform_velocity_controller],
+            on_exit=[joint_state_broadcaster, platform_velocity_controller, arm_trajectory_controller],
         )
     )
+
 
     return LaunchDescription(declared_arguments + [
         gz_resource_path,

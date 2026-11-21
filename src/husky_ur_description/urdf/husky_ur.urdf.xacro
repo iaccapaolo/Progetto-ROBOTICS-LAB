@@ -11,4 +11,23 @@
   <xacro:include filename="$(find clearpath_platform_description)/urdf/a200/a200.urdf.xacro"/>
   <xacro:a200/>
 
+  <!-- UR5e arm from Universal Robots, mounted on the top plate of the Husky -->
+  <xacro:include filename="$(find ur_description)/urdf/ur_macro.xacro"/>
+  <xacro:ur_robot
+      name="ur"
+      tf_prefix="arm_"
+      parent="default_mount"
+      ur_type="ur5e"
+      joint_limits_parameters_file="$(find ur_description)/config/ur5e/joint_limits.yaml"
+      kinematics_parameters_file="$(find ur_description)/config/ur5e/default_kinematics.yaml"
+      physical_parameters_file="$(find ur_description)/config/ur5e/physical_parameters.yaml"
+      visual_parameters_file="$(find ur_description)/config/ur5e/visual_parameters.yaml"
+      generate_ros2_control_tag="false">
+    <origin xyz="0.25 0 0" rpy="0 0 0"/>
+  </xacro:ur_robot>
+
+  <!-- ros2_control interfaces of the arm (position and effort) -->
+  <xacro:include filename="$(find husky_ur_description)/urdf/arm.ros2_control.xacro"/>
+  <xacro:arm_ros2_control prefix="arm_"/>
+
 </robot>

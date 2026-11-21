@@ -9,6 +9,10 @@ controller_manager:
     platform_velocity_controller:
       type: diff_drive_controller/DiffDriveController
 
+    arm_trajectory_controller:
+      type: joint_trajectory_controller/JointTrajectoryController
+
+
 platform_velocity_controller:
   ros__parameters:
     left_wheel_names: ["front_left_wheel_joint", "rear_left_wheel_joint"]
@@ -32,3 +36,27 @@ platform_velocity_controller:
     angular.z.has_velocity_limits: true
     angular.z.max_velocity: 1.0
     angular.z.min_velocity: -1.0
+
+
+arm_trajectory_controller:
+  ros__parameters:
+    joints:
+      - arm_shoulder_pan_joint
+      - arm_shoulder_lift_joint
+      - arm_elbow_joint
+      - arm_wrist_1_joint
+      - arm_wrist_2_joint
+      - arm_wrist_3_joint
+    command_interfaces:
+      - position
+    state_interfaces:
+      - position
+      - velocity
+
+    state_publish_rate: 50.0   # Hz, raised in phase 2 for the arm effort control
+    action_monitor_rate: 20.0
+    allow_partial_joints_goal: true
+
+    constraints:
+      stopped_velocity_tolerance: 0.01
+      goal_time: 0.0
