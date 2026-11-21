@@ -64,6 +64,19 @@ def generate_launch_description():
         output='screen',
     )
 
+    # Sensor data from Gazebo to ROS ('[' = one direction only, Gazebo -> ROS)
+    sensors_bridge = Node(
+        package='ros_gz_bridge',
+        executable='parameter_bridge',
+        arguments=[
+            '/platform/scan@sensor_msgs/msg/LaserScan[ignition.msgs.LaserScan',
+            '/arm/camera/image@sensor_msgs/msg/Image[ignition.msgs.Image',
+            '/arm/camera/depth_image@sensor_msgs/msg/Image[ignition.msgs.Image',
+            '/arm/camera/camera_info@sensor_msgs/msg/CameraInfo[ignition.msgs.CameraInfo',
+        ],
+        output='screen',
+    )
+
     joint_state_broadcaster = Node(
         package='controller_manager',
         executable='spawner',
@@ -97,5 +110,6 @@ def generate_launch_description():
         gazebo_ignition,
         gz_spawn_entity,
         clock_bridge,
+        sensors_bridge,
         delay_controllers,
     ])
