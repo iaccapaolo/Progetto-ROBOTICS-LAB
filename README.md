@@ -30,17 +30,13 @@ To open another terminal in the same container, from the repository folder on th
 ./connect.sh
 ```
 
-In that terminal, drive the base with the keyboard:
+Gazebo starts paused and the simulation starts by itself after about 5 s, with the arm held upright by the torque controller. In that terminal, drive the base with the keyboard (keys `i`, `,`, `j`, `l`, `k` to stop):
 
 ```bash
 ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -r cmd_vel:=/platform/cmd_vel_unstamped
 ```
 
-or move the arm (rotates the base joint and the wrist by 1 rad in 3 s):
-
-```bash
-ros2 topic pub --once /arm_trajectory_controller/joint_trajectory trajectory_msgs/msg/JointTrajectory "{joint_names: [arm_shoulder_pan_joint, arm_shoulder_lift_joint, arm_elbow_joint, arm_wrist_1_joint, arm_wrist_2_joint, arm_wrist_3_joint], points: [{positions: [1.0, -1.57, 0.0, -1.57, 1.0, 0.0], time_from_start: {sec: 3}}]}"
-```
+The arm must stay in its pose while the base moves.
 
 ## Overview
 
@@ -48,7 +44,7 @@ A mobile manipulator (Clearpath Husky with a Universal Robots UR5e arm) must rea
 
 The mobile base and the arm are treated as two cooperating robots, with separate controllers, sensors and topics, and they depend on each other to complete the mission. Since they form a single model in Gazebo, they share one `controller_manager`, loaded by the `ign_ros2_control` plugin: base topics are under `/platform/...`, arm controllers are named `arm_*`.
 
-**Status:** Phase 0 (environment) and phase 1 (robot model: Husky base, UR5e arm, sensors) completed.
+**Status:** Phase 0 (environment) and phase 1 (robot model: Husky base, UR5e arm, sensors) completed. Phase 2 (arm control) in progress: the arm is torque controlled with KDL inverse dynamics and holds its pose.
 
 ## Repository structure
 
@@ -58,13 +54,20 @@ Progetto-ROBOTICS-LAB/
 ├── connect.sh                   # opens another terminal in the running container
 ├── docker_scripts/              # Dockerfile and course scripts to build and run the container
 └── src/                         # ROS 2 packages (mounted into the container workspace)
-    └── husky_ur_description/    # robot description, controllers and Gazebo launch
-        ├── config/controllers.yaml
-        ├── launch/gazebo.launch.py
-        └── urdf/
-            ├── husky_ur.urdf.xacro       # Husky base + UR5e arm + sensors
-            ├── arm.ros2_control.xacro    # ros2_control interfaces of the arm
-            └── sensors.urdf.xacro        # front lidar, wrist RGB-D camera, Gazebo Sensors system
+    ├── husky_ur_description/    # robot description, controllers and Gazebo launch
+    │   ├── config/controllers.yaml
+    │   ├── launch/gazebo.launch.py
+    │   └── urdf/
+    │       ├── husky_ur.urdf.xacro       # Husky base + UR5e arm + sensors
+    │       ├── arm.ros2_control.xacro    # ros2_control interfaces of the arm
+    │       └── sensors.urdf.xacro        # front lidar, wrist RGB-D camera, Gazebo Sensors system
+    └── husky_ur_control/        # control nodes
+        ├── config/arm_control.yaml       # chain, joints, home pose and gains of the arm controller
+        ├── include/                      # KDL classes of the course package (kdl_robot.h, kdl_control.h, utils.h)
+        └── src/
+            ├── arm_control_node.cpp      # arm inverse dynamics control
+            ├── kdl_robot.cpp             # from the course package, chain between named links
+            └── kdl_control.cpp           # from the course package, unchanged
 ```
 
 ## Requirements
@@ -117,17 +120,17 @@ cd ~/ros2_ws && colcon build --symlink-install && source install/setup.bash
 ros2 launch husky_ur_description gazebo.launch.py
 ```
 
-The launch file starts Gazebo Fortress with an empty world, publishes the robot description, spawns the robot, bridges the simulated clock and the sensor data to ROS and, once the robot is spawned, starts the controllers.
+The launch file starts Gazebo Fortress paused with an empty world, publishes the robot description, spawns the robot and bridges the simulated clock and the sensor data to ROS. Once the robot is spawned, it starts the controllers and the arm control node, and 5 s later it starts the simulation.
 
 ### Expected result
 
 - The Husky appears in Gazebo with the UR5e on the front part of its top plate, pointing upwards and still.
-- `ros2 control list_controllers` lists `joint_state_broadcaster`, `platform_velocity_controller` and `arm_trajectory_controller` as **active**.
+- `ros2 control list_controllers` lists `joint_state_broadcaster`, `platform_velocity_controller` and `arm_effort_controller` as **active**.
 - The base moves with `teleop_twist_keyboard` on `/platform/cmd_vel_unstamped`, also with the arm mounted.
-- The arm follows a trajectory published on `/arm_trajectory_controller/joint_trajectory`.
+- The arm is held in the spawn pose by the torque controller from the first simulation step: the arm joints stay within about 1e-6 rad of the home pose with the base still, and within a few mrad while the base accelerates and turns (`ros2 topic echo /platform/joint_states --field position`).
 - `ros2 run tf2_ros tf2_echo odom base_link` shows the pose changing while the base moves.
 - `/platform/scan` is published at about 10 Hz with frame `lidar_link`; an object placed in front of the base appears in the scan at the expected distance (a 1 m box with its front face 1.67 m from the base centre is measured at 1.14 m, the lidar being 0.53 m ahead of the centre).
-- `/arm/camera/image` is published at about 15 Hz with frame `arm_camera_optical_frame`, and the view follows the wrist. With the joint positions `[1.59, -0.52, -1.80, -2.39, 2.94, 0.0]` the camera looks forward and slightly down, at an object in front of the base:
+- `/arm/camera/image` is published at about 15 Hz with frame `arm_camera_optical_frame`, and the view follows the wrist. With the joint positions `[1.59, -0.52, -1.80, -2.39, 2.94, 0.0]` (tested in phase 1c with the joint trajectory controller) the camera looks forward and slightly down, at an object in front of the base:
 
   ```bash
   ros2 run rqt_image_view rqt_image_view /arm/camera/image
@@ -140,7 +143,7 @@ The launch file starts Gazebo Fortress with an empty world, publishes the robot 
 | `/platform/cmd_vel_unstamped` | `geometry_msgs/msg/Twist` | velocity command for the base |
 | `/platform/odom` | `nav_msgs/msg/Odometry` | wheel odometry |
 | `/platform/joint_states` | `sensor_msgs/msg/JointState` | states of all joints (wheels and arm), read by `robot_state_publisher` |
-| `/arm_trajectory_controller/joint_trajectory` | `trajectory_msgs/msg/JointTrajectory` | joint trajectory command for the arm |
+| `/arm_effort_controller/commands` | `std_msgs/msg/Float64MultiArray` | joint torques for the arm, published by `arm_control_node` |
 | `/platform/scan` | `sensor_msgs/msg/LaserScan` | front 2D lidar, 180° field of view |
 | `/arm/camera/image` | `sensor_msgs/msg/Image` | wrist camera, colour image |
 | `/arm/camera/depth_image` | `sensor_msgs/msg/Image` | wrist camera, depth image |
@@ -153,7 +156,9 @@ The launch file starts Gazebo Fortress with an empty world, publishes the robot 
 - **Base model:** the Husky is the `a200` macro from Clearpath's `clearpath_platform_description`, used unchanged. Our Xacro declares the macro's arguments before including it (simulation mode, empty namespace, our controllers file), so our defaults take precedence.
 - **Base controller:** `diff_drive_controller`, since the two wheels on each side receive the same command (skid steer). Wheel separation, radius and the `1.875` separation multiplier come from Clearpath's configuration. Unlike Clearpath, `enable_odom_tf` is `true`, because Nav2 needs the `odom → base_link` transform and no EKF is used.
 - **Arm model:** the UR5e is the `ur_robot` macro from `ur_description`, mounted on Clearpath's `default_mount` frame (top plate), 25 cm forward of the base centre. All arm links and joints use the `arm_` prefix, because both the Husky and the UR define a `base_link`.
-- **Arm interfaces:** the `ros2_control` block of the arm is written in this package instead of being generated by the UR macro, whose Ignition version only declares position and velocity command interfaces. Each joint currently declares only the `position` command interface. With `ign_ros2_control` on Humble, declaring also an `effort` command interface puts the joint in effort mode as soon as it is spawned, with zero torque: the arm falls before the controllers start and does not follow position commands afterwards. Effort control is introduced in phase 2 as the only command interface.
+- **Arm interfaces:** the `ros2_control` block of the arm is written in this package instead of being generated by the UR macro, whose Ignition version only declares position and velocity command interfaces. Each joint declares only the `effort` command interface. With `ign_ros2_control` on Humble, an `effort` command interface puts the joint in effort mode as soon as it is spawned, with zero torque; declaring it together with `position` (as tried in phase 1b) also prevents the joint from following position commands.
+- **Arm control:** `arm_control_node` uses the `KDLRobot` and `KDLController` classes of the course package. For every joint state message it updates the KDL model of the chain `arm_base_link → arm_tool0` and computes the inverse dynamics torques `τ = M(q̈d + Kd·ė + Kp·e) + C + g` (`idCntr`), sent to a `JointGroupEffortController`. With `Kp = 100` and `Kd = 20` the error follows `ë + 20ė + 100e = 0`: natural frequency 10 rad/s, critical damping. The controller manager runs at 500 Hz, the joint state rate, so that the torque loop is fast enough.
+- **Start without falling:** with zero torque between the spawn and the controller activation the arm would fall. Gazebo starts paused: the spawners load the controllers and wait for the first simulation step to activate them (`--switch-timeout`), the arm control node is ready, and the launch file starts the simulation 5 s after the spawn through the world control service. From the first step the arm receives the gravity compensation torques.
 - **One controller manager:** `ign_ros2_control` is loaded once per Gazebo model and reads every `ros2_control` block of the URDF (the base one from Clearpath and the arm one from this package), so base and arm controllers share one `controller_manager` and one YAML file.
 - **Sensors system:** the empty world of Gazebo Fortress does not load the `Sensors` system, which renders lidars and cameras, so the robot description loads it, as in the course iiwa example.
 - **Front lidar:** a `gpu_lidar` mounted 12 cm ahead of Clearpath's `front_bumper_mount`, in front of the chassis and the wheels, with a 180° field of view, since the rear half would be blocked by the robot itself. Its scan plane is about 0.22 m above the ground, so the walls must be taller than that.
@@ -168,7 +173,11 @@ The launch file starts Gazebo Fortress with an empty world, publishes the robot 
   - [x] 1a — Husky base in Gazebo, driven through `ros2_control`
   - [x] 1b — UR5e arm mounted on the base, with a joint trajectory controller
   - [x] 1c — Sensors: front 2D lidar, wrist RGB-D camera
-- [ ] Phase 2 — Arm alone: KDL Cartesian trajectory with effort control, detachable-joint grasp
+- [ ] Phase 2 — Arm alone
+  - [x] 2a — KDL classes of the course package in the workspace
+  - [x] 2b — Arm torque control: KDL inverse dynamics holding the pose, paused start
+  - [ ] 2c — Cartesian trajectory with the course planner
+  - [ ] 2d — Grasp with a Gazebo detachable joint
 - [ ] Phase 3 — Arm vision: wall pose from ArUco marker
 - [ ] Phase 4 — Base: world, map, Nav2, laser-based alignment
 - [ ] Phase 5 — Integration: actions, mission coordinator, single configurable launch
@@ -210,13 +219,26 @@ Files created (**new**) and modified (**mod.**) in each phase. Paths starting wi
 - **mod.** `launch/gazebo.launch.py`: added the sensor bridge
 - **mod.** `README.md`: sensor topics, expected results, design notes
 
+### Phase 2a–2b — Arm torque control
+
+- **new** `src/husky_ur_control/`: control package (`package.xml`, `CMakeLists.txt`)
+- **new** `src/husky_ur_control/include/`, `src/kdl_robot.cpp`, `src/kdl_control.cpp`: KDL classes copied from the course package; KDL chain between named links
+- **new** `src/husky_ur_control/src/arm_control_node.cpp`: arm inverse dynamics control
+- **new** `src/husky_ur_control/config/arm_control.yaml`: chain, joints, home pose, gains
+- **mod.** `urdf/arm.ros2_control.xacro`: effort command interface instead of position
+- **mod.** `config/controllers.yaml`: arm effort controller instead of the trajectory controller; update rate 500 Hz
+- **mod.** `launch/gazebo.launch.py`: paused start, arm control node, simulation start after the controllers
+- **mod.** `package.xml`: effort controllers and control package dependencies
+- **mod.** `README.md`: arm control, paused start
+
 ## Credits
 
 - The Docker scripts in `docker_scripts/` come from the course repository [RoboticsLab2026/ros2_docker_scripts](https://github.com/RoboticsLab2026/ros2_docker_scripts). Changes made for this project:
   - **`Dockerfile`:** added a separate block with the project dependencies (Clearpath Husky description and simulator, UR description, KDL, Nav2, slam_toolbox, aruco_ros, image tools, keyboard teleop). The original blocks are unchanged.
   - **`docker_run_container.sh`:** added `--gpus all` and the NVIDIA environment variables to the `docker run` command, to render Gazebo on the NVIDIA GPU of a hybrid-graphics laptop (PRIME offload); arguments after the third one are passed to `docker run` as the command to execute in the container (`"${@:4}"`), which `start.sh` uses to build the workspace at startup. With three arguments the script behaves as the original.
   - `start.sh` and `connect.sh` are new wrappers around the course scripts; `start.sh` computes the path of `src/` relative to the home directory, as `docker_run_container.sh` expects.
-- The launch file follows the structure of `iiwa.launch.py` in the course package [RoboticsLab2026/ros2_sensors_and_actuators](https://github.com/RoboticsLab2026/ros2_sensors_and_actuators), and the arm trajectory controller parameters follow its `iiwa_controllers.yaml`.
+- The launch file follows the structure of `iiwa.launch.py` in the course package [RoboticsLab2026/ros2_sensors_and_actuators](https://github.com/RoboticsLab2026/ros2_sensors_and_actuators), and the arm trajectory controller parameters of phase 1b followed its `iiwa_controllers.yaml`.
+- `husky_ur_control/include/` and `src/kdl_robot.cpp`, `src/kdl_control.cpp` come from the course package `ros2_kdl_package` (RoboticsLab2026). Changes: `KDLRobot` builds the chain between two links given by name (the original takes the tree root and its second-last segment, which for this robot is not the arm), and two Jacobians in `KDLRobot::update` are sized on the number of joints instead of 7. `arm_control_node` is new: it uses `KDLController::idCntr` like the effort mode of the course `ros2_kdl_node`, but reads the arm joints by name from the joint states and computes the torques in the joint state callback.
 - The Husky model and its controller parameters come from Clearpath Robotics' `clearpath_platform_description` and `clearpath_control` packages; the UR5e model comes from Universal Robots' `ur_description`.
 
 ## Use of AI tools

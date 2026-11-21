@@ -2,8 +2,8 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import (DeclareLaunchArgument, IncludeLaunchDescription,
-                            RegisterEventHandler, SetEnvironmentVariable)
+from launch.actions import (DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription,
+                            RegisterEventHandler, SetEnvironmentVariable, TimerAction)
 from launch.event_handlers import OnProcessExit
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import Command, LaunchConfiguration, PathJoinSubstitution
@@ -12,9 +12,12 @@ from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 
 
+
+
 def generate_launch_description():
     declared_arguments = [
-        DeclareLaunchArgument('gz_args', default_value='-r -v 1 empty.sdf',
+        # No '-r': Gazebo starts paused, it is started below once the controllers are ready
+        DeclareLaunchArgument('gz_args', default_value='-v 1 empty.sdf',
                               description='Arguments for gz_sim'),
     ]
 
@@ -77,29 +80,48 @@ def generate_launch_description():
         output='screen',
     )
 
-    joint_state_broadcaster = Node(
-        package='controller_manager',
-        executable='spawner',
-        arguments=['joint_state_broadcaster', '--controller-manager', '/controller_manager'],
+
+
+    # The simulation is paused: activation waits for the first simulation step,
+    # so the spawners get a longer switch timeout
+    def spawner(controller):
+        return Node(
+            package='controller_manager',
+            executable='spawner',
+            arguments=[controller, '--controller-manager', '/controller_manager',
+                       '--switch-timeout', '20', '--service-call-timeout', '30'],
+        )
+
+    # Arm inverse dynamics control (KDL), parameters from husky_ur_control/config
+    arm_control_node = Node(
+        package='husky_ur_control',
+        executable='arm_control_node',
+        output='screen',
+        parameters=[robot_description,
+                    os.path.join(get_package_share_directory('husky_ur_control'),
+                                 'config', 'arm_control.yaml'),
+                    {'use_sim_time': True}],
     )
 
-    platform_velocity_controller = Node(
-        package='controller_manager',
-        executable='spawner',
-        arguments=['platform_velocity_controller', '--controller-manager', '/controller_manager'],
+    # Start the simulation
+    unpause_simulation = ExecuteProcess(
+        cmd=['ign', 'service', '-s', '/world/empty/control',
+             '--reqtype', 'ignition.msgs.WorldControl',
+             '--reptype', 'ignition.msgs.Boolean',
+             '--timeout', '3000', '--req', 'pause: false'],
+        output='screen',
     )
 
-    arm_trajectory_controller = Node(
-        package='controller_manager',
-        executable='spawner',
-        arguments=['arm_trajectory_controller', '--controller-manager', '/controller_manager'],
-    )
-
-    # Start the controllers only after the robot has been spawned in Gazebo
+    # After the spawn: controllers and arm control node; 5 s later
+    # the simulation starts, and the arm is held from the first step
     delay_controllers = RegisterEventHandler(
         event_handler=OnProcessExit(
             target_action=gz_spawn_entity,
-            on_exit=[joint_state_broadcaster, platform_velocity_controller, arm_trajectory_controller],
+            on_exit=[spawner('joint_state_broadcaster'),
+                     spawner('platform_velocity_controller'),
+                     spawner('arm_effort_controller'),
+                     arm_control_node,
+                     TimerAction(period=5.0, actions=[unpause_simulation])],
         )
     )
 

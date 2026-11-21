@@ -20,8 +20,9 @@
   <exec_depend>diff_drive_controller</exec_depend>
 
   <exec_depend>ur_description</exec_depend>
-  <exec_depend>joint_trajectory_controller</exec_depend>
+  <exec_depend>effort_controllers</exec_depend>
   
+  <exec_depend>husky_ur_control</exec_depend>
 
 
   <export>

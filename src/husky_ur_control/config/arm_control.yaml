@@ -1,0 +1,18 @@
+arm_control_node:
+  ros__parameters:
+    # KDL chain of the arm
+    base_link: arm_base_link
+    tip_link: arm_tool0
+    # Arm joints, in chain order (the same order as arm_effort_controller)
+    joint_names:
+      - arm_shoulder_pan_joint
+      - arm_shoulder_lift_joint
+      - arm_elbow_joint
+      - arm_wrist_1_joint
+      - arm_wrist_2_joint
+      - arm_wrist_3_joint
+    # Configuration held by the controller: the spawn pose (arm pointing up)
+    q_home: [0.0, -1.57, 0.0, -1.57, 0.0, 0.0]
+    # Gains of the inverse dynamics controller (natural frequency 10 rad/s, critical damping)
+    Kp: 100.0
+    Kd: 20.0
