@@ -1,0 +1,100 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://ros.org/wiki/xacro">
+
+  <!-- Gazebo system that runs the rendering sensors (lidar, cameras).
+       The empty world does not load it, so it comes with the robot,
+       as in the course iiwa example. -->
+  <gazebo>
+    <plugin filename="ignition-gazebo-sensors-system" name="ignition::gazebo::systems::Sensors">
+      <render_engine>ogre2</render_engine>
+    </plugin>
+  </gazebo>
+
+  <!-- Front 2D lidar of the base, mounted low to see the walls -->
+  <xacro:macro name="front_lidar" params="parent">
+    <link name="lidar_link">
+      <visual>
+        <geometry><cylinder radius="0.03" length="0.05"/></geometry>
+        <material name="lidar_black"><color rgba="0.1 0.1 0.1 1"/></material>
+      </visual>
+    </link>
+    <joint name="lidar_joint" type="fixed">
+      <parent link="${parent}"/>
+      <child link="lidar_link"/>
+      <!-- 12 cm ahead of the bumper mount: in front of the chassis and of the front wheels -->
+      <origin xyz="0.12 0 0" rpy="0 0 0"/>
+    </joint>
+
+    <gazebo reference="lidar_link">
+      <sensor name="front_lidar" type="gpu_lidar">
+        <topic>platform/scan</topic>
+        <ignition_frame_id>lidar_link</ignition_frame_id>
+        <update_rate>10</update_rate>
+        <always_on>true</always_on>
+        <visualize>true</visualize>
+        <lidar>
+          <scan>
+            <horizontal>
+              <samples>360</samples>
+              <resolution>1</resolution>
+              <min_angle>-1.5708</min_angle>
+              <max_angle>1.5708</max_angle>
+            </horizontal>
+          </scan>
+          <range>
+            <min>0.10</min>
+            <max>10.0</max>
+            <resolution>0.01</resolution>
+          </range>
+        </lidar>
+      </sensor>
+    </gazebo>
+  </xacro:macro>
+
+  <!-- RGB-D camera on the wrist of the arm, looking along the approach direction -->
+  <xacro:macro name="wrist_camera" params="parent prefix">
+    <link name="${prefix}camera_link">
+      <visual>
+        <geometry><box size="0.025 0.09 0.025"/></geometry>
+        <material name="camera_grey"><color rgba="0.3 0.3 0.3 1"/></material>
+      </visual>
+    </link>
+    <joint name="${prefix}camera_joint" type="fixed">
+      <parent link="${parent}"/>
+      <child link="${prefix}camera_link"/>
+      <!-- Beside the flange; rotation about y by -90 deg makes the camera x axis
+           (Gazebo viewing direction) coincide with the tool0 z axis (approach direction) -->
+      <origin xyz="0.07 0 0" rpy="0 -1.5708 0"/>
+    </joint>
+
+    <!-- Optical frame, ROS convention: z forward, x right, y down -->
+    <link name="${prefix}camera_optical_frame"/>
+    <joint name="${prefix}camera_optical_joint" type="fixed">
+      <parent link="${prefix}camera_link"/>
+      <child link="${prefix}camera_optical_frame"/>
+      <origin xyz="0 0 0" rpy="-1.5708 0 -1.5708"/>
+    </joint>
+
+    <gazebo reference="${prefix}camera_link">
+      <sensor name="wrist_camera" type="rgbd_camera">
+        <topic>arm/camera</topic>
+        <ignition_frame_id>${prefix}camera_optical_frame</ignition_frame_id>
+        <update_rate>15</update_rate>
+        <always_on>true</always_on>
+        <camera>
+          <horizontal_fov>1.204</horizontal_fov>
+          <image>
+            <width>640</width>
+            <height>480</height>
+            <format>R8G8B8</format>
+          </image>
+          <clip>
+            <near>0.1</near>
+            <far>5.0</far>
+          </clip>
+        </camera>
+      </sensor>
+    </gazebo>
+  </xacro:macro>
+
+</robot>
