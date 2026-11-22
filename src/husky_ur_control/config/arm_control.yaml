@@ -11,8 +11,16 @@ arm_control_node:
       - arm_wrist_1_joint
       - arm_wrist_2_joint
       - arm_wrist_3_joint
-    # Configuration held by the controller: the spawn pose (arm pointing up)
-    q_home: [0.0, -1.57, 0.0, -1.57, 0.0, 0.0]
+    # Configuration held by the controller: the spawn pose (elbow bent, camera looking forward, away from singularities)
+    q_home: [0.0, -1.57, 1.57, 0.0, 1.57, -1.57]
     # Gains of the inverse dynamics controller (natural frequency 10 rad/s, critical damping)
     Kp: 100.0
     Kd: 20.0
+
+    # Cartesian trajectory (course planner, straight line with trapezoidal profile)
+    traj_duration: 4.0   # s, total duration of a motion
+    acc_duration: 1.0    # s, acceleration and deceleration phases
+    # Gain of the closed-loop inverse kinematics (1/s)
+    Kclik: 10.0
+    # Goals farther than this from the arm base are rejected 
+    max_reach: 0.80     # (UR5e reach: 0.85 m, completely stretched arm -> singularity)

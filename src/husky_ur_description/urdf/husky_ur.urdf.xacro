@@ -26,7 +26,7 @@
     <origin xyz="0.25 0 0" rpy="0 0 0"/>
   </xacro:ur_robot>
 
-  <!-- ros2_control interfaces of the arm (position command interface) -->
+  <!-- ros2_control interfaces of the arm (effort command interface) -->
   <xacro:include filename="$(find husky_ur_description)/urdf/arm.ros2_control.xacro"/>
   <xacro:arm_ros2_control prefix="arm_"/>
 

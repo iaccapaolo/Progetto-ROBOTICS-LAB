@@ -31,13 +31,14 @@ public:
     // robot
     KDLRobot();
     KDLRobot(KDL::Tree &robot_tree);
+    KDLRobot(KDL::Tree &robot_tree, const std::string &base_link, const std::string &tip_link);
+
     void update(std::vector<double> _jnt_values,std::vector<double> _jnt_vel);
     unsigned int getNrJnts();
     unsigned int getNrSgmts();
     void addEE(const KDL::Frame &_f_tip);
     void setJntLimits(KDL::JntArray &q_low, KDL::JntArray &q_high);
 
-    KDLRobot(KDL::Tree &robot_tree, const std::string &base_link, const std::string &tip_link);
 
 
     // joints

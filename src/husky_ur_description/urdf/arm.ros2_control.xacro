@@ -18,13 +18,13 @@
       <hardware>
         <plugin>ign_ros2_control/IgnitionSystem</plugin>
       </hardware>
-      <!-- Initial pose: the default of the ur_description macro (arm pointing up) -->
+      <!-- The spawn pose (elbow bent, camera looking forward, away from singularities) -->
       <xacro:arm_joint name="${prefix}shoulder_pan_joint"  initial="0.0"/>
       <xacro:arm_joint name="${prefix}shoulder_lift_joint" initial="-1.57"/>
-      <xacro:arm_joint name="${prefix}elbow_joint"         initial="0.0"/>
-      <xacro:arm_joint name="${prefix}wrist_1_joint"       initial="-1.57"/>
-      <xacro:arm_joint name="${prefix}wrist_2_joint"       initial="0.0"/>
-      <xacro:arm_joint name="${prefix}wrist_3_joint"       initial="0.0"/>
+      <xacro:arm_joint name="${prefix}elbow_joint"         initial="1.57"/>
+      <xacro:arm_joint name="${prefix}wrist_1_joint"       initial="0.0"/>
+      <xacro:arm_joint name="${prefix}wrist_2_joint"       initial="1.57"/>
+      <xacro:arm_joint name="${prefix}wrist_3_joint"       initial="-1.57"/>
     </ros2_control>
   </xacro:macro>
 

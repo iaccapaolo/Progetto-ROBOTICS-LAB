@@ -15,10 +15,11 @@ case "$REPO_DIR" in
   *) echo "[ERROR] The repository must be inside $HOME (found in $REPO_DIR)"; exit 1 ;;
 esac
 
-# Only one container with this name can run at a time
+# Only one container with this name can run at a time: if it is already running,
+# open another terminal in it (like connect.sh) instead of starting a new one
 if [ "$(docker ps -q -f name=^${CONTAINER_NAME}$)" ]; then
-  echo "[ERROR] Container $CONTAINER_NAME is already running: use ./connect.sh"
-  exit 1
+  echo "Container $CONTAINER_NAME is already running: opening another terminal in it"
+  exec "$REPO_DIR/connect.sh"
 fi
 
 # Build the image only the first time (or after it has been deleted)
