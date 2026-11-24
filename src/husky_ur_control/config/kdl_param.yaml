@@ -1,0 +1,27 @@
+ros2_kdl_node:
+  ros__parameters:
+    # Straight line from the current flange position to this point, in arm_base_link
+    end_position_x: 0.64
+    end_position_y: 0.133
+    end_position_z: 0.34
+    traj_duration: 4.0    # s
+    acc_duration: 1.0     # s
+    # Steps of the trajectory: one per joint state message (500 Hz x 4 s), so dt = 2 ms
+    trajectory_len: 2000
+    # Gain of the closed-loop inverse kinematics (1/s)
+    Kp: 10.0
+    # KDL chain and arm joints, in chain order (the same order as arm_effort_controller)
+    base_link: arm_base_link
+    tip_link: arm_tool0
+    joint_names:
+      - arm_shoulder_pan_joint
+      - arm_shoulder_lift_joint
+      - arm_elbow_joint
+      - arm_wrist_1_joint
+      - arm_wrist_2_joint
+      - arm_wrist_3_joint
+    # Gains of the joint-space inverse dynamics (natural frequency 10 rad/s, critical damping)
+    Kp_joint: 100.0
+    Kd_joint: 20.0
+    # Wait before starting the trajectory, while the robot settles on the ground (s)
+    start_delay: 2.0

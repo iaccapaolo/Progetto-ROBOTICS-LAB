@@ -12,10 +12,19 @@
   <depend>rclcpp</depend>
   <depend>sensor_msgs</depend>
   <depend>std_msgs</depend>
-  <depend>geometry_msgs</depend>
+
   <depend>orocos_kdl</depend>
   <depend>kdl_parser</depend>
   <depend>eigen</depend>
+
+  <test_depend>ament_lint_auto</test_depend>
+  <test_depend>ament_lint_common</test_depend>
+
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>husky_ur_description</exec_depend>
+  
 
   <export>
     <build_type>ament_cmake</build_type>

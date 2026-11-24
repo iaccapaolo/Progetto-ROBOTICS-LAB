@@ -92,16 +92,6 @@ def generate_launch_description():
                        '--switch-timeout', '20', '--service-call-timeout', '30'],
         )
 
-    # Arm inverse dynamics control (KDL), parameters from husky_ur_control/config
-    arm_control_node = Node(
-        package='husky_ur_control',
-        executable='arm_control_node',
-        output='screen',
-        parameters=[robot_description,
-                    os.path.join(get_package_share_directory('husky_ur_control'),
-                                 'config', 'arm_control.yaml'),
-                    {'use_sim_time': True}],
-    )
 
     # Start the simulation
     unpause_simulation = ExecuteProcess(
@@ -112,15 +102,13 @@ def generate_launch_description():
         output='screen',
     )
 
-    # After the spawn: controllers and arm control node; 5 s later
-    # the simulation starts, and the arm is held from the first step
+    # After the spawn: controllers; 5 s later the simulation starts
     delay_controllers = RegisterEventHandler(
         event_handler=OnProcessExit(
             target_action=gz_spawn_entity,
             on_exit=[spawner('joint_state_broadcaster'),
                      spawner('platform_velocity_controller'),
                      spawner('arm_effort_controller'),
-                     arm_control_node,
                      TimerAction(period=5.0, actions=[unpause_simulation])],
         )
     )
