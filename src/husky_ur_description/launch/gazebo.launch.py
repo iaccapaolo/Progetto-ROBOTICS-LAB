@@ -15,15 +15,16 @@ from launch_ros.substitutions import FindPackageShare
 
 
 def generate_launch_description():
+
+    pkg_share = get_package_share_directory('husky_ur_description')
     declared_arguments = [
         # No '-r': Gazebo starts paused, it is started below once the controllers are ready
-        DeclareLaunchArgument('gz_args', default_value='-v 1 empty.sdf',
+        DeclareLaunchArgument('gz_args', default_value='-v 1 ' + os.path.join(pkg_share, 'worlds', 'wall.sdf'),
                               description='Arguments for gz_sim'),
     ]
 
-    pkg_share = get_package_share_directory('husky_ur_description')
     xacro_file = os.path.join(pkg_share, 'urdf', 'husky_ur.urdf.xacro')
-
+    
     # value_type=str: the xacro output is passed as a plain string, not parsed as YAML
     robot_description = {
         'robot_description': ParameterValue(Command(['xacro ', xacro_file]), value_type=str)
@@ -76,10 +77,13 @@ def generate_launch_description():
             '/arm/camera/image@sensor_msgs/msg/Image[ignition.msgs.Image',
             '/arm/camera/depth_image@sensor_msgs/msg/Image[ignition.msgs.Image',
             '/arm/camera/camera_info@sensor_msgs/msg/CameraInfo[ignition.msgs.CameraInfo',
+            # Gripper: attach and detach requests ROS -> Gazebo (']'), joint state Gazebo -> ROS ('[')
+            '/arm/gripper/attach@std_msgs/msg/Empty]ignition.msgs.Empty',
+            '/arm/gripper/detach@std_msgs/msg/Empty]ignition.msgs.Empty',
+            '/arm/gripper/state@std_msgs/msg/String[ignition.msgs.StringMsg',
         ],
         output='screen',
     )
-
 
 
     # The simulation is paused: activation waits for the first simulation step,
@@ -93,22 +97,32 @@ def generate_launch_description():
         )
 
 
+    # The DetachableJoint attaches the wall as soon as the robot is spawned:
+    # detach it while the simulation is still paused, so it is never attached while running
+    detach_gripper = ExecuteProcess(
+        cmd=['ign', 'topic', '-t', '/arm/gripper/detach',
+             '-m', 'ignition.msgs.Empty', '-p', ' '],
+        output='screen',
+    )
+
+    
     # Start the simulation
     unpause_simulation = ExecuteProcess(
-        cmd=['ign', 'service', '-s', '/world/empty/control',
+        cmd=['ign', 'service', '-s', '/world/wall_world/control',
              '--reqtype', 'ignition.msgs.WorldControl',
              '--reptype', 'ignition.msgs.Boolean',
              '--timeout', '3000', '--req', 'pause: false'],
         output='screen',
     )
 
-    # After the spawn: controllers; 5 s later the simulation starts
+    # After the spawn: controllers; 4 s later the gripper is detached, 5 s later the simulation starts
     delay_controllers = RegisterEventHandler(
         event_handler=OnProcessExit(
             target_action=gz_spawn_entity,
             on_exit=[spawner('joint_state_broadcaster'),
                      spawner('platform_velocity_controller'),
                      spawner('arm_effort_controller'),
+                     TimerAction(period=4.0, actions=[detach_gripper]),
                      TimerAction(period=5.0, actions=[unpause_simulation])],
         )
     )

@@ -14,6 +14,8 @@
 
 #include "std_msgs/msg/float64_multi_array.hpp"
 #include "sensor_msgs/msg/joint_state.hpp"
+#include "geometry_msgs/msg/pose.hpp"
+#include "std_msgs/msg/string.hpp"
 
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp/wait_for_message.hpp"
@@ -37,6 +39,14 @@ class Iiwa_pub_sub : public rclcpp::Node
             // declare cmd_interface parameter (position, velocity)
             declare_parameter("cmd_interface", "position"); // default to "position"
             get_parameter("cmd_interface", cmd_interface_);
+            // held object: mass, centre of mass and inertia about it, in the grasp point frame
+            declare_parameter("payload_mass", 0.0);
+            get_parameter("payload_mass", payload_mass_);
+            declare_parameter("payload_com", std::vector<double>{0.0, 0.0, 0.0});
+            get_parameter("payload_com", payload_com_);
+            declare_parameter("payload_inertia", std::vector<double>{0.0, 0.0, 0.0});
+            get_parameter("payload_inertia", payload_inertia_);
+            
             RCLCPP_INFO(get_logger(),"Current cmd interface is: '%s'", cmd_interface_.c_str());
 
             if (!(cmd_interface_ == "position" || cmd_interface_ == "velocity" || cmd_interface_ == "effort" ))
@@ -100,6 +110,14 @@ class Iiwa_pub_sub : public rclcpp::Node
             declare_parameter("start_delay", 2.0);               
             get_parameter("start_delay", start_delay_);
 
+            // Orientation parameters
+            declare_parameter("Ko", 10.0);
+            get_parameter("Ko", Ko_);
+            declare_parameter("max_reach", 0.80);
+            get_parameter("max_reach", max_reach_);
+
+
+
             iteration_ = 0; t_ = 0;
             joint_state_available_ = false; 
 
@@ -159,6 +177,11 @@ class Iiwa_pub_sub : public rclcpp::Node
             std::cout << "The initial EE pose is: " << std::endl;  
             std::cout << init_cart_pose_ <<std::endl;
 
+            // first motion: the orientation is kept (rotation of zero angle)
+            R_init_ = init_cart_pose_.M;
+            rot_axis_ = KDL::Vector(0, 0, 1);
+            rot_angle_ = 0.0;
+
             // Compute IK
             KDL::JntArray q(nj);
             robot_->getInverseKinematics(init_cart_pose_, q);
@@ -172,6 +195,15 @@ class Iiwa_pub_sub : public rclcpp::Node
             // the line starts from the current flange position (no offset)
             Eigen::Vector3d init_position(Eigen::Vector3d(init_cart_pose_.p.data));
 
+            // new goals, position and orientation of the grasp point, while the node is running
+            goalSubscriber_ = this->create_subscription<geometry_msgs::msg::Pose>(
+                "/arm/goal_pose", 10, std::bind(&Iiwa_pub_sub::goal_subscriber, this, std::placeholders::_1));
+
+            // state of the gripper, to add or remove the payload in the dynamic model
+            gripperSubscriber_ = this->create_subscription<std_msgs::msg::String>(
+                "/arm/gripper/state", 10, std::bind(&Iiwa_pub_sub::gripper_subscriber, this, std::placeholders::_1));
+                
+            
             // EE's trajectory end position (from parameters)
             Eigen::Vector3d end_position; 
             end_position << end_position_x_, end_position_y_, end_position_z_;
@@ -183,7 +215,8 @@ class Iiwa_pub_sub : public rclcpp::Node
 
             // Retrieve the first trajectory point
             if(traj_type_ == "linear"){
-                planner_ = KDLPlanner(traj_duration_, acc_duration_, init_position, end_position); // currently using trapezoidal velocity profile
+                // currently using trapezoidal velocity profile
+                planner_ = KDLPlanner(traj_duration_, acc_duration_, init_position, end_position); 
                 if(s_type_ == "trapezoidal")
                 {
                     p_ = planner_.linear_traj_trapezoidal(t_);
@@ -282,7 +315,7 @@ class Iiwa_pub_sub : public rclcpp::Node
             t_+=dt;
 
             if (t_ < traj_duration_){
-
+        
                 // Set endpoint twist
                 // double t = iteration_;
                 // joint_velocities_.data[2] = 2 * 0.3 * cos(2 * M_PI * t / trajectory_len);
@@ -312,16 +345,25 @@ class Iiwa_pub_sub : public rclcpp::Node
                     }
                 }
 
+                // Desired orientation: rotation about a fixed axis, with the same s(t) as the position
+                double s, s_dot, s_ddot;
+                if(s_type_ == "trapezoidal") planner_.trapezoidal_vel(t_, acc_duration_, s, s_dot, s_ddot);
+                else planner_.cubic_polynomial(t_, s, s_dot, s_ddot);
+                KDL::Rotation R_d = R_init_*KDL::Rotation::Rot(rot_axis_, s*rot_angle_);
+                Eigen::Vector3d omega_d = s_dot*rot_angle_*toEigen(R_init_*rot_axis_);
+
                 // Compute EE frame
                 KDL::Frame cartpos = robot_->getEEFrame();           
 
                 // Compute desired Frame
-                KDL::Frame desFrame; desFrame.M = cartpos.M; desFrame.p = toKDL(p_.pos); 
+                KDL::Frame desFrame; desFrame.M = R_d; desFrame.p = toKDL(p_.pos); 
 
                 // compute errors
                 Eigen::Vector3d error = computeLinearError(p_.pos, Eigen::Vector3d(cartpos.p.data));
-                Eigen::Vector3d o_error = computeOrientationError(toEigen(init_cart_pose_.M), toEigen(cartpos.M));
-                std::cout << "The error norm is : " << error.norm() << std::endl;
+                Eigen::Vector3d o_error = computeOrientationError(toEigen(R_d), toEigen(cartpos.M));
+                
+                std::cout << "The error norm is : " << error.norm() << " orientation : " << o_error.norm() << std::endl;
+
 
                 if(cmd_interface_ == "position"){
                     // Next Frame
@@ -339,7 +381,7 @@ class Iiwa_pub_sub : public rclcpp::Node
                 }
                 else if(cmd_interface_ == "effort"){
                     //same differential IK as the velocity mode, then inverse dynamics
-                    Vector6d cartvel; cartvel << p_.vel + Kp_*error, o_error;
+                    Vector6d cartvel; cartvel << p_.vel + Kp_*error, omega_d + Ko_*o_error;
                     Eigen::VectorXd dq_new = pseudoinverse(robot_->getEEJacobian().data)*cartvel;
 
                     // joint references: integrate the velocity, differentiate for the acceleration
@@ -420,6 +462,50 @@ class Iiwa_pub_sub : public rclcpp::Node
             }
         }
 
+
+        void goal_subscriber(const geometry_msgs::msg::Pose& msg){
+            if (traj_type_ != "linear"){
+                RCLCPP_WARN(get_logger(), "Goal rejected: only with traj_type linear"); return;
+            }
+            if (t_ < traj_duration_){
+                RCLCPP_WARN(get_logger(), "Goal rejected: the arm is still moving"); return;
+            }
+            Eigen::Vector3d end_position(msg.position.x, msg.position.y, msg.position.z);
+            if (end_position.norm() > max_reach_){
+                RCLCPP_WARN(get_logger(), "Goal rejected: %.2f m from the arm base, beyond max_reach", end_position.norm()); return;
+            }
+            // the new motion starts from the current pose of the grasp point
+            KDL::Frame cartpos = robot_->getEEFrame();
+            Eigen::Vector3d init_position(cartpos.p.data);
+            // rotation from the current to the goal orientation, as axis (in the current frame) and angle
+            R_init_ = cartpos.M;
+            KDL::Rotation R_end = KDL::Rotation::Quaternion(msg.orientation.x, msg.orientation.y,
+                                                            msg.orientation.z, msg.orientation.w);
+            rot_angle_ = (R_init_.Inverse()*R_end).GetRotAngle(rot_axis_);
+
+            planner_ = KDLPlanner(traj_duration_, acc_duration_, init_position, end_position);
+            t_ = 0;
+            RCLCPP_INFO(get_logger(), "New goal: [%f, %f, %f], rotation of %.1f deg",
+                        end_position[0], end_position[1], end_position[2], rot_angle_*180.0/M_PI);
+        }
+
+        
+        void gripper_subscriber(const std_msgs::msg::String& msg){
+            if (msg.data == "attached"){
+                KDL::RigidBodyInertia payload(payload_mass_,
+                    KDL::Vector(payload_com_[0], payload_com_[1], payload_com_[2]),
+                    KDL::RotationalInertia(payload_inertia_[0], payload_inertia_[1], payload_inertia_[2], 0, 0, 0));
+                robot_->setPayload(payload);
+                RCLCPP_INFO(get_logger(), "Object attached: payload of %.2f kg added to the model", payload_mass_);
+            }
+            else if (msg.data == "detached"){
+                robot_->setPayload(KDL::RigidBodyInertia::Zero());
+                RCLCPP_INFO(get_logger(), "Object detached: payload removed from the model");
+            }
+        }
+
+
+
         void joint_state_subscriber(const sensor_msgs::msg::JointState& sensor_msg){
 
             // for (size_t i = 0; i < sensor_msg.effort.size(); ++i) {
@@ -449,6 +535,8 @@ class Iiwa_pub_sub : public rclcpp::Node
         }
 
         rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr jointSubscriber_;
+        rclcpp::Subscription<geometry_msgs::msg::Pose>::SharedPtr goalSubscriber_;
+        rclcpp::Subscription<std_msgs::msg::String>::SharedPtr gripperSubscriber_;
         rclcpp::Publisher<FloatArray>::SharedPtr cmdPublisher_;
         rclcpp::TimerBase::SharedPtr timer_; 
         rclcpp::TimerBase::SharedPtr subTimer_;
@@ -490,9 +578,15 @@ class Iiwa_pub_sub : public rclcpp::Node
         std::string base_link_, tip_link_;
         std::vector<std::string> joint_names_;
         double Kp_joint_, Kd_joint_;
-        double start_delay_;                                     
+        double start_delay_;            
+        double Ko_, max_reach_;
+        KDL::Rotation R_init_;     // orientation at the start of the motion
+        KDL::Vector rot_axis_;     // rotation axis from R_init_ to the goal, in the R_init_ frame
+        double rot_angle_;         // rotation angle from R_init_ to the goal                         
         std::shared_ptr<KDLController> controller_;              
 
+        double payload_mass_;
+        std::vector<double> payload_com_, payload_inertia_;
 };
 
  

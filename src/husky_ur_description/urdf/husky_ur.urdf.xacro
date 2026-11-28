@@ -37,4 +37,9 @@
   <xacro:wrist_camera parent="arm_tool0" prefix="arm_"/>
 
 
+  <!-- Magnetic gripper on the flange -->
+  <xacro:include filename="$(find husky_ur_description)/urdf/gripper.urdf.xacro"/>
+  <xacro:magnet_gripper parent="arm_tool0" prefix="arm_" child_model="wall" child_link="link"/>
+
+
 </robot>

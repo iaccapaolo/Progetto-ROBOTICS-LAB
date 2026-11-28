@@ -6,6 +6,7 @@ KDLRobot::KDLRobot(KDL::Tree &robot_tree, const std::string &base_link, const st
 {
     createChain(robot_tree, base_link, tip_link);
     n_ = chain_.getNrOfJoints();
+    tip_inertia_ = chain_.segments.back().getInertia();
     grav_ = KDL::JntArray(n_);
     s_J_ee_ = KDL::Jacobian(n_);
     b_J_ee_ = KDL::Jacobian(n_);
@@ -184,7 +185,6 @@ KDL::Frame KDLRobot::getEEFrame()
     return s_F_ee_;
 }
 
-
 KDL::Twist KDLRobot::getEEVelocity()
 {
     return s_V_ee_;
@@ -222,6 +222,14 @@ void KDLRobot::addEE(const KDL::Frame &_f_F_ee)
     f_F_ee_ = _f_F_ee;
     this->update(toStdVector(this->jntArray_.data), toStdVector(this->jntVel_.data));
 }
+
+// Payload held at the tip (inertia in the tip frame), added to the last segment of the chain.
+// The dynamics solvers keep a reference to chain_, so M, C and g include it from the next update.
+void KDLRobot::setPayload(const KDL::RigidBodyInertia &_payload)
+{
+    chain_.segments.back().setInertia(tip_inertia_ + _payload);
+}
+
 
 ////////////////////////////////////////////////////////////////////////////////
 //                              OTHER FUNCTIONS                               //

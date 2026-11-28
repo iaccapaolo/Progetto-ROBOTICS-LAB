@@ -37,6 +37,7 @@ public:
     unsigned int getNrJnts();
     unsigned int getNrSgmts();
     void addEE(const KDL::Frame &_f_tip);
+    void setPayload(const KDL::RigidBodyInertia &_payload);
     void setJntLimits(KDL::JntArray &q_low, KDL::JntArray &q_high);
 
 
@@ -75,6 +76,7 @@ private:
     unsigned int n_;
     void createChain(KDL::Tree &robot_tree);
     KDL::Chain chain_;
+    KDL::RigidBodyInertia tip_inertia_;   // inertia of the last segment without payload
     KDL::ChainDynParam* dynParam_;
     KDL::ChainJntToJacSolver* jacSol_;
     KDL::ChainFkSolverPos_recursive* fkSol_;

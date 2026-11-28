@@ -1,6 +1,7 @@
 """Launch the Husky + UR5e simulation and the KDL trajectory node."""
 
 import os
+import xml.etree.ElementTree as ET
 
 from ament_index_python.packages import get_package_share_directory
 
@@ -12,7 +13,37 @@ from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
 
 
+
+def payload_from_sdf(world_file, model_name):
+    """Mass, centre of mass and inertia of a model of the world, as payload of the gripper.
+
+    The centre of mass is expressed in the grasp point frame: the grasp point touches the top
+    of the grasp plate and its z axis points down, into the object. The plate is assumed centred
+    above the centre of mass, with the gripper aligned to the object axes (diagonal inertia).
+    """
+    model = ET.parse(world_file).getroot().find(f".//model[@name='{model_name}']")
+    link = model.find('link')
+    inertial = link.find('inertial')
+    mass = float(inertial.find('mass').text)
+    inertia = [float(inertial.find('inertia/' + k).text) for k in ('ixx', 'iyy', 'izz')]
+    com_pose = inertial.find('pose')
+    com_z = float(com_pose.text.split()[2]) if com_pose is not None else 0.0
+    plate = link.find("visual[@name='grasp_plate']")
+    plate_z = float(plate.find('pose').text.split()[2])
+    plate_thickness = float(plate.find('geometry/box/size').text.split()[2])
+    plate_top = plate_z + plate_thickness / 2
+    return {'payload_mass': mass,
+            'payload_com': [0.0, 0.0, plate_top - com_z],
+            'payload_inertia': inertia}
+
+
+
 def generate_launch_description():
+    # The wall held by the gripper: its dynamic data are read from the world file
+    world_file = os.path.join(get_package_share_directory('husky_ur_description'), 'worlds', 'wall.sdf')
+    payload = payload_from_sdf(world_file, 'wall')
+
+
     # Robot in Gazebo, with its controllers (in place of iiwa.launch.py)
     bringup = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
@@ -44,7 +75,9 @@ def generate_launch_description():
              'traj_type': LaunchConfiguration('traj_type'),
              's_type': LaunchConfiguration('s_type'),
              'use_sim_time': True,
-        }],
+        },
+        payload,
+        ],
     )
 
     return LaunchDescription([

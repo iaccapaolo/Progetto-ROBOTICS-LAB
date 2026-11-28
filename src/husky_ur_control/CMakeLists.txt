@@ -14,6 +14,7 @@ find_package(kdl_parser REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(std_msgs REQUIRED)
+find_package(geometry_msgs REQUIRED)
 
 # uncomment the following section in order to fill in
 # further dependencies manually.
@@ -31,7 +32,8 @@ ament_target_dependencies(ros2_kdl_node
   rclcpp
   kdl_parser
   sensor_msgs
-  std_msgs)
+  std_msgs
+  geometry_msgs)
 
 install(TARGETS ros2_kdl_node
   DESTINATION lib/${PROJECT_NAME})

@@ -1,18 +1,27 @@
 ros2_kdl_node:
   ros__parameters:
-    # Straight line from the current flange position to this point, in arm_base_link
-    end_position_x: 0.64
-    end_position_y: 0.133
-    end_position_z: 0.34
+    # First straight line, from the grasp point at start to this point (in arm_base_link):
+    # 15 cm above the centre of the wall
+    end_position_x: 0.55
+    end_position_y: 0.0
+    end_position_z: 0.15
     traj_duration: 4.0    # s
     acc_duration: 1.0     # s
-    # Steps of the trajectory: one per joint state message (500 Hz x 4 s), so dt = 2 ms
+    # Steps of the trajectory, one per joint state message (500 Hz x 4 s), so dt = 2 ms
     trajectory_len: 2000
-    # Gain of the closed-loop inverse kinematics (1/s)
+
+    # Gain of the position error in the CLIK (1/s)
     Kp: 10.0
+    # Gain of the orientation error in the CLIK (1/s)
+    Ko: 10.0
+    # Gains of the joint-space inverse dynamics (natural frequency 10 rad/s, critical damping)
+    Kp_joint: 100.0
+    Kd_joint: 20.0
+
+
     # KDL chain and arm joints, in chain order (the same order as arm_effort_controller)
     base_link: arm_base_link
-    tip_link: arm_tool0
+    tip_link: arm_grasp_point
     joint_names:
       - arm_shoulder_pan_joint
       - arm_shoulder_lift_joint
@@ -20,8 +29,8 @@ ros2_kdl_node:
       - arm_wrist_1_joint
       - arm_wrist_2_joint
       - arm_wrist_3_joint
-    # Gains of the joint-space inverse dynamics (natural frequency 10 rad/s, critical damping)
-    Kp_joint: 100.0
-    Kd_joint: 20.0
+
     # Wait before starting the trajectory, while the robot settles on the ground (s)
     start_delay: 2.0
+    # Goals farther than this from arm_base_link are rejected (m)
+    max_reach: 0.80
