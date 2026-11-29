@@ -38,9 +38,9 @@ ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -r cmd_vel:=/pla
 
 The arm must stay in its pose while the base moves.
 
-2 s after the simulation starts, the grasp point of the gripper moves along a straight line from its home position `[0.492, 0.133, 0.468]` to the point `end_position_x/y/z` of `src/husky_ur_control/config/kdl_param.yaml`, `[0.55, 0.0, 0.15]` in the `arm_base_link` frame (x forward, z up), 15 cm above the centre of the wall. The motion lasts 4 s; the launch terminal prints the position and orientation errors at every step (`The error norm is : ... orientation : ...`, in metres and radians) and then `Trajectory executed successfully ...`.
+2 s after the simulation starts, the grasp point of the gripper moves along a straight line from its home position `[0.492, 0.133, 0.468]` to the point `end_position_x/y/z` of `src/husky_ur_control/config/kdl_param.yaml`, `[0.55, 0.0, 0.30]` in the `arm_base_link` frame (x forward, z up): the observation pose, 30 cm above the wall, where the wrist camera sees the ArUco marker on top of it. The motion lasts 4 s; the launch terminal prints `Motion started` at the start and `Motion completed` at the end, with the mean, maximum and final position and orientation errors.
 
-Then the arm can grasp the wall and move it: see [Grasping the wall](#grasping-the-wall).
+Then the arm grasps the wall found by the camera and moves it: see [Grasping the wall](#grasping-the-wall).
 
 ## Overview
 
@@ -48,7 +48,7 @@ A mobile manipulator (Clearpath Husky with a Universal Robots UR5e arm) must rea
 
 The mobile base and the arm are treated as two cooperating robots, with separate controllers, sensors and topics, and they depend on each other to complete the mission. Since they form a single model in Gazebo, they share one `controller_manager`, loaded by the `ign_ros2_control` plugin: base topics are under `/platform/...`, arm controllers are named `arm_*`.
 
-**Status:** Phase 0 (environment), phase 1 (robot model: Husky base, UR5e arm, sensors) and phase 2 (arm alone) completed. The arm is torque controlled by the course node `ros2_kdl_node`, adapted to the UR5e: it moves the grasp point to goal poses received on a topic, position and orientation, along Cartesian straight lines with closed-loop inverse kinematics and KDL inverse dynamics, and grasps a wall with a Gazebo detachable joint, with the wall added to the dynamic model while it is held.
+**Status:** Phase 0 (environment), phase 1 (robot model: Husky base, UR5e arm, sensors) phase 2 (arm alone) and phase 3 (arm vision) completed. The arm is torque controlled by the course node `ros2_kdl_node`, adapted to the UR5e: it moves the grasp point to goal poses received on a topic, position and orientation, along Cartesian straight lines with closed-loop inverse kinematics and KDL inverse dynamics, and grasps a wall with a Gazebo detachable joint, with the wall added to the dynamic model while it is held. The pose of the wall comes from an ArUco marker on its top, detected by `aruco_ros` in the wrist camera images; a grasp node turns it into the goals of the grasp sequence and checks with TF that the gripper is on the plate before attaching.
 
 ## Repository structure
 
@@ -61,18 +61,20 @@ Progetto-ROBOTICS-LAB/
     ├── husky_ur_description/    # robot description, controllers, world and Gazebo launch
     │   ├── config/controllers.yaml
     │   ├── launch/gazebo.launch.py
-    │   ├── worlds/wall.sdf               # empty world with one wall to remove
+    │   ├── worlds/wall.sdf               # empty world with one wall to remove, ArUco marker on top
+    │   ├── worlds/textures/aruco-201.png # marker texture of the course model arucotag
     │   └── urdf/
     │       ├── husky_ur.urdf.xacro       # Husky base + UR5e arm + sensors + gripper
     │       ├── arm.ros2_control.xacro    # ros2_control interfaces of the arm
     │       ├── sensors.urdf.xacro        # front lidar, wrist RGB-D camera, Gazebo Sensors system
     │       └── gripper.urdf.xacro        # magnetic gripper plate and Gazebo DetachableJoint
     └── husky_ur_control/        # control nodes (built as the course package ros2_kdl_package)
-        ├── config/kdl_param.yaml         # parameters of ros2_kdl_node: trajectory, gains, chain, joints
-        ├── launch/husky_ur_kdl.launch.py # whole simulation: robot launch + ros2_kdl_node, wall payload read from the world
+        ├── config/kdl_param.yaml         # parameters of ros2_kdl_node and aruco_grasp_node
+        ├── launch/husky_ur_kdl.launch.py # whole simulation: robot launch, ros2_kdl_node, aruco_ros, grasp node; wall payload read from the world
         ├── include/                      # KDL classes of the course package (kdl_robot.h, kdl_control.h, kdl_planner.h, utils.h)
         └── src/
             ├── ros2_kdl_node.cpp         # course node adapted to the UR5e: pose goals, CLIK with orientation, inverse dynamics, payload
+            ├── aruco_grasp_node.cpp      # grasp sequence from the marker pose, with checks before descent and attach
             ├── kdl_robot.cpp             # from the course package, chain between named links, payload at the tip
             ├── kdl_control.cpp           # from the course package, unchanged
             └── kdl_planner.cpp           # from the course package, unchanged
@@ -131,7 +133,7 @@ ros2 launch husky_ur_control husky_ur_kdl.launch.py
 As in the course package, the simulation is split into two launch files:
 
 - `husky_ur_description/launch/gazebo.launch.py` (the robot, in place of `iiwa.launch.py`) starts Gazebo Fortress paused with the world `worlds/wall.sdf`, publishes the robot description, spawns the robot and bridges to ROS the simulated clock, the sensor data and the gripper topics. Once the robot is spawned, it starts the controllers; 4 s later it releases the gripper (the detachable joint attaches the wall at start) and 5 s later it starts the simulation. Launched alone, it leaves the arm without torques, so the arm falls.
-- `husky_ur_control/launch/husky_ur_kdl.launch.py` (in place of `iiwa_kdl.launch.py`) includes the robot launch and starts `ros2_kdl_node` with the parameters of `config/kdl_param.yaml`, plus mass, centre of mass and inertia of the wall read from `worlds/wall.sdf`.
+- `husky_ur_control/launch/husky_ur_kdl.launch.py` (in place of `iiwa_kdl.launch.py`) includes the robot launch and starts `ros2_kdl_node` with the parameters of `config/kdl_param.yaml`, plus mass, centre of mass and inertia of the wall read from `worlds/wall.sdf`. It also starts the ArUco detector `aruco_ros single` on the wrist camera and `aruco_grasp_node`, with its section of the same YAML file.
 
 Launch arguments of `husky_ur_kdl.launch.py`:
 
@@ -156,16 +158,18 @@ The world must be named `wall_world`, because the robot launch starts the simula
 
 ### Expected result
 
-- The Husky appears in Gazebo with the UR5e on the front part of its top plate, still, with the elbow bent and the gripper looking down, and a red wall with a dark grasp plate on top 0.8 m ahead, turned by 20°.
+- The Husky appears in Gazebo with the UR5e on the front part of its top plate, still, with the elbow bent and the gripper looking down, and a red wall 0.8 m ahead, turned by 20°, with a white grasp plate and the ArUco marker 201 on top.
 - `ros2 control list_controllers` lists `joint_state_broadcaster`, `platform_velocity_controller` and `arm_effort_controller` as **active**.
 - The base moves with `teleop_twist_keyboard` on `/platform/cmd_vel_unstamped`, also with the arm mounted.
 - The arm is held in the spawn pose by the torque controller from the first simulation step: the arm joints stay within about 1e-6 rad of the home pose with the base still, and within a few mrad while the base accelerates and turns (`ros2 topic echo /platform/joint_states --field position`).
 - `ros2 run tf2_ros tf2_echo odom base_link` shows the pose changing while the base moves.
 - `/platform/scan` is published at about 10 Hz with frame `lidar_link`; an object placed in front of the base appears in the scan at the expected distance (a 1 m box with its front face 1.67 m from the base centre is measured at 1.14 m, the lidar being 0.53 m ahead of the centre).
-- 2 s after the start the grasp point moves along a straight line from `[0.492, 0.133, 0.468]` to `[0.55, 0.0, 0.15]` in 4 s, with constant orientation. With the base still, the tracking error (`The error norm is`) stays below 0.11 mm. In phase 2c (flange line of 15 cm forward and 15 cm down) the error was 0.01 mm at the end with both the trapezoidal and the cubic profile; with the base starting abruptly at 0.8 m/s while turning during the motion, it peaked at about 10 mm and was back to 0.08 mm at the end.
-- `ros2 run tf2_ros tf2_echo arm_base_link arm_grasp_point` shows the grasp point at `[0.550, 0.000, 0.150]` after the first motion, with quaternion `[0, 1, 0, 0]` (tool z axis pointing down).
+- 2 s after the start the grasp point moves along a straight line from `[0.492, 0.133, 0.468]` to `[0.55, 0.0, 0.30]` in 4 s, with constant orientation. With the base still, the tracking error printed at the end of the motion (`Motion completed`) stays below 0.11 mm. In phase 2c (flange line of 15 cm forward and 15 cm down) the error was 0.01 mm at the end with both the trapezoidal and the cubic profile; with the base starting abruptly at 0.8 m/s while turning during the motion, it peaked at about 10 mm and was back to 0.08 mm at the end.
+- `ros2 run tf2_ros tf2_echo arm_base_link arm_grasp_point` shows the grasp point at `[0.550, 0.000, 0.300]` after the first motion, with quaternion `[0, 1, 0, 0]` (tool z axis pointing down).
+- From the observation pose `aruco_ros` detects the marker: `/aruco_single/pose`, in `arm_base_link`, gives about `[0.558, 0.001, -0.003]` with yaw 0.353 rad. Against the true pose from Gazebo (the base moves back 7.7 mm when it lands after the spawn) the errors are 0.6, 0.2 and 1.5 mm and 0.2° in yaw. `rqt_image_view /aruco_single/result` shows the marker with its axes.
 - At start `/arm/gripper/state` reports `detached` and `ign model -m wall -p` gives the wall at `[0.80, 0, 0.175]` with yaw 0.35 rad, unmoved.
-- The grasp sequence of [Grasping the wall](#grasping-the-wall) picks the wall, turns it to 90° in the air and puts it down at `[0.593, 0.558, 0.175]` (world frame), upright; the tracking error stays below 0.24 mm while carrying the wall and the orientation error below 3·10⁻³ rad.
+- The grasp sequence of [Grasping the wall](#grasping-the-wall) picks the wall, turns it to 90° in the air and puts it down upright in the deposit area. With the goals written by hand (phase 2d) the tracking error stayed below 0.24 mm while carrying the wall and the orientation error below 3·10⁻³ rad, and the wall was put down at `[0.593, 0.558, 0.175]` (world frame), about 1 cm from the expected point because the gripper took it 7.7 mm off centre; with the marker the gripper is placed on the centre of the plate.
+- An `attach` command sent with the gripper away from the plate is rejected (`Attach rejected: ...`), and if the wall is moved after `approach`, `grasp` starts a new approach on the new pose instead of descending.
 - `/arm/camera/image` is published at about 15 Hz with frame `arm_camera_optical_frame`, and the view follows the wrist. In the home pose the camera looks down:
 
   ```bash
@@ -183,6 +187,9 @@ The world must be named `wall_world`, because the robot launch starts the simula
 | `/arm/goal_pose` | `geometry_msgs/msg/Pose` | goal pose of the grasp point in `arm_base_link`, read by `ros2_kdl_node` |
 | `/arm/gripper/attach`, `/arm/gripper/detach` | `std_msgs/msg/Empty` | attach and release the wall (bridged to the Gazebo detachable joint) |
 | `/arm/gripper/state` | `std_msgs/msg/String` | `attached` or `detached`, from Gazebo; read by `ros2_kdl_node` to update the payload |
+| `/aruco_single/pose` | `geometry_msgs/msg/PoseStamped` | pose of the marker in `arm_base_link`, from `aruco_ros` |
+| `/aruco_single/result` | `sensor_msgs/msg/Image` | camera image with the detected marker drawn |
+| `/arm/vision_command` | `std_msgs/msg/String` | commands of the grasp sequence for `aruco_grasp_node` |
 | `/platform/scan` | `sensor_msgs/msg/LaserScan` | front 2D lidar, 180° field of view |
 | `/arm/camera/image` | `sensor_msgs/msg/Image` | wrist camera, colour image |
 | `/arm/camera/depth_image` | `sensor_msgs/msg/Image` | wrist camera, depth image |
@@ -192,7 +199,23 @@ The world must be named `wall_world`, because the robot launch starts the simula
 
 ### Grasping the wall
 
-After the first motion, send one command at a time and wait for the arm to stop before the next one: a goal received while the arm is moving is rejected (`Goal rejected: the arm is still moving`). The orientation is the quaternion of the grasp point in `arm_base_link`: `[0, 1, 0, 0]` is the gripper looking down, and a rotation ψ about the vertical gives `[-sin(ψ/2), cos(ψ/2), 0, 0]`. The orientation must always be given, because the default quaternion `[0, 0, 0, 1]` would turn the gripper upwards.
+After the first motion, with the arm at the observation pose, send the commands of the grasp sequence to `aruco_grasp_node`, one at a time: wait for `Motion completed` in the launch terminal before the next one (for `attach`, wait for `Object attached`).
+
+```bash
+ros2 topic pub --once /arm/vision_command std_msgs/msg/String "{data: approach}"   # 30 cm above the marker, aligned
+ros2 topic pub --once /arm/vision_command std_msgs/msg/String "{data: grasp}"      # check the marker again, then down on the plate
+ros2 topic pub --once /arm/vision_command std_msgs/msg/String "{data: attach}"     # only if the gripper is on the plate
+ros2 topic pub --once /arm/vision_command std_msgs/msg/String "{data: lift}"
+ros2 topic pub --once /arm/vision_command std_msgs/msg/String "{data: place}"      # deposit point, wall turned to 90 degrees
+ros2 topic pub --once /arm/vision_command std_msgs/msg/String "{data: lower}"
+ros2 topic pub --once /arm/vision_command std_msgs/msg/String "{data: release}"    # detach, then the arm moves up
+```
+
+Check the wall with `ign model -m wall -p`. The deposit point and the yaw of the wall there are parameters of `aruco_grasp_node` in `kdl_param.yaml`.
+
+#### Goals by hand
+
+Goals can also be sent directly to `ros2_kdl_node`, as in phase 2d. Send one goal at a time and wait for the arm to stop before the next one: a goal received while the arm is moving is rejected (`Goal rejected: the arm is still moving`). The orientation is the quaternion of the grasp point in `arm_base_link`: `[0, 1, 0, 0]` is the gripper looking down, and a rotation ψ about the vertical gives `[-sin(ψ/2), cos(ψ/2), 0, 0]`. The orientation must always be given, because the default quaternion `[0, 0, 0, 1]` would turn the gripper upwards.
 
 ```bash
 # 1. align with the wall (yaw 0.35 rad), 15 cm above it
@@ -227,7 +250,10 @@ Check the wall with `ign model -m wall -p`.
 - **Start delay:** the robot is spawned 0.3 m above the ground and falls about 17 cm when the simulation starts. A trajectory started at the same time is disturbed by the impact (errors of 30–50 mm in the tests), so the node holds the initial configuration for `start_delay = 2 s` before starting it.
 - **Home pose:** `[0, -1.57, 1.57, -1.57, -1.57, 1.57]`, the spawn pose (`initial_value` in the `ros2_control` block); the node starts its joint references from the measured configuration, so the arm is held there without a jerk. The spawn pose of phase 2b, with the arm stretched upwards, is a singular configuration (smallest singular value of the Jacobian equal to 0), where the pseudoinverse cannot be used. The pose of phase 2c had the elbow bent and the camera looking forward; from phase 2d the wrist is turned so that the gripper and the camera look down, towards the grasp plate on top of the wall (smallest singular value 0.22).
 - **Goals:** new goals arrive on `/arm/goal_pose` (`geometry_msgs/msg/Pose`, grasp point in `arm_base_link`). A goal is rejected while the arm is moving, with a trajectory type other than `linear`, or farther than `max_reach = 0.80 m` from the arm base: the reach of the UR5e, 0.85 m, is the stretched-arm singularity, and a point out of reach drives the references into it.
-- **World:** `worlds/wall.sdf` is the empty world of Gazebo Fortress with one wall, a box of 0.10 × 0.40 × 0.35 m and 1 kg, 0.8 m ahead of the robot and turned by 20°, with a thin grasp plate on top (visual only) that shows where, and how rotated, the gripper must touch it.
+- **World:** `worlds/wall.sdf` is the empty world of Gazebo Fortress with one wall, a box of 0.10 × 0.40 × 0.35 m and 1 kg, 0.8 m ahead of the robot and turned by 20°, with a thin white grasp plate on top (visual only) carrying the ArUco marker that shows where, and how rotated, the gripper must touch it.
+- **Marker:** the texture of the course model `arucotag` (marker 201 of the original ArUco dictionary), on an 8 cm plane above the plate. The texture has no white margin, so it lies on a white plate 10 cm wide, against which its black border stands out. `marker_size` is the side of the black square, 0.08 m: with a wrong size every estimated distance is scaled by the same factor. The first motion goes to the observation pose, 30 cm above the wall: at 15 cm the marker does not fit in the image.
+- **Detection:** `aruco_ros single` with the parameters of its `single.launch.py` (used in the course package `ros2_vision`), adapted to the wrist camera frame and topics, with `use_sim_time`. With `reference_frame: arm_base_link` the node looks up in TF the camera pose at the image time and publishes the marker pose directly in the frame of the arm goals.
+- **Grasp node:** `aruco_grasp_node` keeps the latest marker pose and, on the commands of `/arm/vision_command`, sends goals to `ros2_kdl_node`. `approach` freezes the marker pose (close to the plate the marker is no longer visible) and keeps only its yaw, since the top of the wall is horizontal: the gripper goal is `Rz(ψ)·Ry(π)`. Before descending, `grasp` compares a new detection with the frozen one and approaches again if the wall moved by more than 1 cm or 3°. `attach` is sent only if the gripper, measured through TF, has reached the grasp pose and is within 1 cm of the marker centre, 5 mm of its height and 3° of its yaw: the Gazebo joint attaches at any distance, so these checks stand in for the physics of a magnet. `lift`, `place` and `lower` require the wall to be attached; after `release` the arm moves up when the joint reports `detached`.
 - **Gripper:** a plate of 2 cm on `arm_tool0` (`gripper.urdf.xacro`), with the frame `arm_grasp_point` at the centre of its outer face, the tip of the KDL chain. The grasp is magnetic, as in the MBZIRC 2020 papers: the Gazebo `DetachableJoint` system creates a fixed joint between the arm and the wall on `/arm/gripper/attach` and removes it on `/arm/gripper/detach`. In Gazebo the fixed links after the last arm joint are merged into `arm_wrist_3_link`, so that is the parent link of the joint. The system attaches the wall as soon as the robot is spawned, so the robot launch detaches it while the simulation is still paused.
 - **Payload:** while the wall is held, the computed torque model must include it: with the wall missing from the model the wrist inertia is underestimated about 70 times and the arm oscillates slowly, with errors of about 10 mm. `KDLRobot::setPayload` adds the inertia of the wall to the last segment of the chain (the KDL dynamics solvers keep a reference to the chain, so they use it from the next step). `ros2_kdl_node` calls it when `/arm/gripper/state` reports `attached`, and removes the payload on `detached`. Mass, centre of mass (18 cm from the grasp point) and inertia are read by the launch file from `worlds/wall.sdf`, so they are written in one place only; the inertia is diagonal because the gripper is aligned with the wall before the grasp.
 - **Start without falling:** with zero torque between the spawn and the controller activation the arm would fall. Gazebo starts paused: the spawners load the controllers and wait for the first simulation step to activate them (`--switch-timeout`), `ros2_kdl_node` is ready and waiting for the first joint states, and the robot launch file starts the simulation 5 s after the spawn through the world control service. From the first step the arm receives the gravity compensation torques.
@@ -250,10 +276,16 @@ Check the wall with `ign model -m wall -p`.
   - [x] 2b — Arm torque control: KDL inverse dynamics holding the pose, paused start
   - [x] 2c — Cartesian trajectory with the course planner: straight line, CLIK, inverse dynamics tracking
   - [x] 2d — Grasp with a Gazebo detachable joint, Cartesian control of the orientation, wall in the dynamic model
-- [ ] Phase 3 — Arm vision: wall pose from ArUco marker
+- [x] Phase 3 — Arm vision: wall pose from ArUco marker, grasp sequence with checks
 - [ ] Phase 4 — Base: world, map, Nav2, laser-based alignment
 - [ ] Phase 5 — Integration: actions, mission coordinator, single configurable launch
-- [ ] Phase 6 — Extensions: multiple walls, transport to a deposit area, markerless detection
+- [ ] Phase 6 — Extensions and improvements:
+  - multiple walls (one `DetachableJoint` per wall, `aruco_ros marker_publisher` for several markers), transport to a deposit area, markerless detection
+  - grasp verification: contact detection (Gazebo contact sensor on the gripper, or external torque estimated from the commanded torques and the model) and a check after lifting that the wall rose with the gripper (gravity torques or depth camera), with retry on failure
+  - walls tilted on a ramp or lying on the ground: full marker orientation, approach along the marker normal, one marker per face, centre of mass of the payload computed for the grasped face
+  - moving walls: target updated during the approach (position-based visual servoing) instead of a check before the descent
+  - filtering of the marker pose over several detections; unknown payload estimated after the grasp (payload identification) instead of read from the world file
+  - goals as actions with feedback and result, so that the sequence does not rely on waiting for `Motion completed`
 
 ## Changes by phase
 
@@ -333,6 +365,17 @@ Files created (**new**) and modified (**mod.**) in each phase. Paths starting wi
 - **mod.** `src/husky_ur_control/CMakeLists.txt`, `package.xml`: `geometry_msgs` dependency
 - **mod.** `README.md`: grasp sequence, gripper, payload, new topics
 
+### Phase 3 — Arm vision
+
+- **new** `worlds/textures/aruco-201.png`: marker texture of the course model `arucotag`
+- **mod.** `worlds/wall.sdf`: white grasp plate and ArUco marker on top of the wall
+- **mod.** `src/husky_ur_control/config/kdl_param.yaml`: observation pose as first goal, parameters of the grasp node
+- **mod.** `src/husky_ur_control/launch/husky_ur_kdl.launch.py`: ArUco detector and grasp node
+- **new** `src/husky_ur_control/src/aruco_grasp_node.cpp`: grasp sequence from the marker pose, with checks
+- **mod.** `src/husky_ur_control/src/ros2_kdl_node.cpp`: one line at the start and one at the end of each motion, with the error statistics
+- **mod.** `src/husky_ur_control/CMakeLists.txt`, `package.xml`: grasp node, `tf2`, `tf2_ros` and `aruco_ros` dependencies
+- **mod.** `README.md`: marker, detection, grasp node, extensions
+
 ## Credits
 
 - The Docker scripts in `docker_scripts/` come from the course repository [RoboticsLab2026/ros2_docker_scripts](https://github.com/RoboticsLab2026/ros2_docker_scripts). Changes made for this project:
@@ -352,9 +395,11 @@ Files created (**new**) and modified (**mod.**) in each phase. Paths starting wi
   - the initial configuration is held for `start_delay` before the trajectory starts;
   - new goal poses from the topic `/arm/goal_pose`, with checks on the trajectory type, on the motion in progress and on the reach;
   - the orientation follows an axis-angle interpolation with the time law of the position, with feed-forward angular velocity and the gain `Ko` on the orientation error (the original keeps the initial orientation, without gain);
-  - the payload of the held object is added to the KDL model, and removed, following `/arm/gripper/state`.
+  - the payload of the held object is added to the KDL model, and removed, following `/arm/gripper/state`;
+  - instead of the error norm at every step, one line at the start and one at the end of each motion, with mean, maximum and final position and orientation errors.
 - `husky_ur_control/launch/husky_ur_kdl.launch.py` follows `iiwa_kdl.launch.py` of the same package: it includes the robot launch of this project instead of `iiwa.launch.py` (so the `OpaqueFunction` that computes its arguments is not needed), accepts only the `effort` command interface and sets `use_sim_time`. `config/kdl_param.yaml` has the same name and structure as the course one. `CMakeLists.txt` is the course one without the `ros2_kdl_node_example` target; `package.xml` keeps the course dependencies, with `husky_ur_description` in place of `iiwa_bringup`.
-- `worlds/wall.sdf` starts from the empty world of Gazebo Fortress (`empty.sdf`). The `DetachableJoint` configuration follows the Gazebo example `detachable_joint.sdf`.
+- `worlds/wall.sdf` starts from the empty world of Gazebo Fortress (`empty.sdf`). The `DetachableJoint` configuration follows the Gazebo example `detachable_joint.sdf`. The marker texture `aruco-201.png` and its material come from the model `arucotag` of the course repository `ros2_iiwa`.
+- The ArUco detector is `aruco_ros` (PAL Robotics), with the parameters of its `single.launch.py`, as in the course package `ros2_vision`. `aruco_grasp_node.cpp` is new, written in the style of the course node.
 - The Husky model and its controller parameters come from Clearpath Robotics' `clearpath_platform_description` and `clearpath_control` packages; the UR5e model comes from Universal Robots' `ur_description`.
 
 ## Use of AI tools

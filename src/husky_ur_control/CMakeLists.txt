@@ -15,6 +15,9 @@ find_package(sensor_msgs REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
+find_package(tf2 REQUIRED)
+find_package(tf2_ros REQUIRED)
+
 
 # uncomment the following section in order to fill in
 # further dependencies manually.
@@ -35,9 +38,19 @@ ament_target_dependencies(ros2_kdl_node
   std_msgs
   geometry_msgs)
 
-install(TARGETS ros2_kdl_node
+# Grasp goals from the ArUco marker
+add_executable(aruco_grasp_node src/aruco_grasp_node.cpp)
+target_compile_features(aruco_grasp_node PUBLIC c_std_99 cxx_std_17)
+ament_target_dependencies(aruco_grasp_node
+  rclcpp
+  geometry_msgs
+  std_msgs
+  orocos_kdl
+  tf2
+  tf2_ros)
+
+install(TARGETS ros2_kdl_node aruco_grasp_node
   DESTINATION lib/${PROJECT_NAME})
-  
 
 install(DIRECTORY launch
   DESTINATION share/${PROJECT_NAME}

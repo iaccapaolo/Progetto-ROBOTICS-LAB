@@ -1,10 +1,10 @@
 ros2_kdl_node:
   ros__parameters:
     # First straight line, from the grasp point at start to this point (in arm_base_link):
-    # 15 cm above the centre of the wall
+    # observation pose, 30 cm above the centre of the wall, so that the wrist camera sees the marker
     end_position_x: 0.55
     end_position_y: 0.0
-    end_position_z: 0.15
+    end_position_z: 0.30
     traj_duration: 4.0    # s
     acc_duration: 1.0     # s
     # Steps of the trajectory, one per joint state message (500 Hz x 4 s), so dt = 2 ms
@@ -34,3 +34,24 @@ ros2_kdl_node:
     start_delay: 2.0
     # Goals farther than this from arm_base_link are rejected (m)
     max_reach: 0.80
+
+
+aruco_grasp_node:
+  ros__parameters:
+    # Poses along the vertical, relative to the marker height (m).
+    # Approach: high enough for the camera to see the marker and check it before the descent
+    approach_height: 0.30
+    grasp_depth: 0.001
+    lift_height: 0.35       # the bottom of the wall passes above the top plate of the Husky
+    drop_height: 0.008
+    retreat_height: 0.25
+    # Deposit: point (x, y) in arm_base_link and yaw of the wall there (rad)
+    place_position: [0.35, 0.55]
+    place_yaw: 1.5708
+    # Checks: arrival at a goal, gripper on the plate, wall moved (m, rad), age of the detection (s)
+    arrive_tol: 0.005
+    xy_tol: 0.01
+    z_tol: 0.005
+    yaw_tol: 0.05
+    move_tol: 0.01
+    max_marker_age: 0.5

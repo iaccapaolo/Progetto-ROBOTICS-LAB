@@ -316,6 +316,14 @@ class Iiwa_pub_sub : public rclcpp::Node
 
             if (t_ < traj_duration_){
         
+                // first step of a motion: reset the error statistics
+                if (!moving_){
+                    moving_ = true;
+                    err_sum_ = 0.0; err_max_ = 0.0;
+                    o_err_sum_ = 0.0; o_err_max_ = 0.0;
+                    err_steps_ = 0;
+                    RCLCPP_INFO(get_logger(), "Motion started (%.1f s)", traj_duration_);
+                }
                 // Set endpoint twist
                 // double t = iteration_;
                 // joint_velocities_.data[2] = 2 * 0.3 * cos(2 * M_PI * t / trajectory_len);
@@ -362,7 +370,11 @@ class Iiwa_pub_sub : public rclcpp::Node
                 Eigen::Vector3d error = computeLinearError(p_.pos, Eigen::Vector3d(cartpos.p.data));
                 Eigen::Vector3d o_error = computeOrientationError(toEigen(R_d), toEigen(cartpos.M));
                 
-                std::cout << "The error norm is : " << error.norm() << " orientation : " << o_error.norm() << std::endl;
+                // error statistics of the motion, printed at the end
+                err_sum_ += error.norm();      err_max_ = std::max(err_max_, error.norm());
+                o_err_sum_ += o_error.norm();  o_err_max_ = std::max(o_err_max_, o_error.norm());
+                err_last_ = error.norm();      o_err_last_ = o_error.norm();
+                err_steps_++;
 
 
                 if(cmd_interface_ == "position"){
@@ -429,7 +441,15 @@ class Iiwa_pub_sub : public rclcpp::Node
                 // std::cout << "/////////////////////////////////////////////////" <<std::endl <<std::endl;
             }
             else{
-                RCLCPP_INFO_ONCE(this->get_logger(), "Trajectory executed successfully ...");
+                // first step after a motion: print the error statistics once
+                if (moving_){
+                    moving_ = false;
+                    RCLCPP_INFO(get_logger(),
+                        "Motion completed. Position error [mm]: mean %.3f, max %.3f, final %.3f. "
+                        "Orientation error [mrad]: mean %.3f, max %.3f, final %.3f",
+                        1000*err_sum_/err_steps_, 1000*err_max_, 1000*err_last_,
+                        1000*o_err_sum_/err_steps_, 1000*o_err_max_, 1000*o_err_last_);
+                }
                 
                 // Send joint velocity commands
                 if(cmd_interface_ == "position"){
@@ -582,7 +602,13 @@ class Iiwa_pub_sub : public rclcpp::Node
         double Ko_, max_reach_;
         KDL::Rotation R_init_;     // orientation at the start of the motion
         KDL::Vector rot_axis_;     // rotation axis from R_init_ to the goal, in the R_init_ frame
-        double rot_angle_;         // rotation angle from R_init_ to the goal                         
+        double rot_angle_;         // rotation angle from R_init_ to the goal                  
+        
+        // error statistics of the current motion
+        bool moving_ = false;
+        int err_steps_ = 0;
+        double err_sum_ = 0.0, err_max_ = 0.0, err_last_ = 0.0;
+        double o_err_sum_ = 0.0, o_err_max_ = 0.0, o_err_last_ = 0.0;
         std::shared_ptr<KDLController> controller_;              
 
         double payload_mass_;

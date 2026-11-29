@@ -80,6 +80,38 @@ def generate_launch_description():
         ],
     )
 
+    # ArUco detector on the wrist camera (parameters of aruco_ros single.launch.py,
+    # with our camera frame and topics): pose of marker 201 expressed in arm_base_link
+    aruco_single_params = {
+        'image_is_rectified': True,      # simulated camera, no distortion
+        'marker_size': 0.08,             # side of the black square (m)
+        'marker_id': 201,
+        'reference_frame': 'arm_base_link',
+        'camera_frame': 'arm_camera_optical_frame',
+        'marker_frame': 'aruco_marker_frame',
+        'corner_refinement': 'LINES',
+        'use_sim_time': True,
+    }
+
+    aruco_single = Node(
+        package='aruco_ros',
+        executable='single',
+        name='aruco_single',
+        parameters=[aruco_single_params],
+        remappings=[('/camera_info', '/arm/camera/camera_info'),
+                    ('/image', '/arm/camera/image')],
+        output='screen',
+    )
+
+    # Grasp goals from the marker pose, sent to ros2_kdl_node on /arm/goal_pose
+    aruco_grasp = Node(
+        package='husky_ur_control',
+        executable='aruco_grasp_node',
+        output='screen',
+        parameters=[LaunchConfiguration("params_file"), {'use_sim_time': True}],
+    )
+
+
     return LaunchDescription([
         DeclareLaunchArgument(
             'cmd_interface',
@@ -102,4 +134,6 @@ def generate_launch_description():
         bringup,
         params_file_arg,
         kdl_node,
+        aruco_single,      
+        aruco_grasp,
     ])
