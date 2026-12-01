@@ -18,8 +18,13 @@ def generate_launch_description():
 
     pkg_share = get_package_share_directory('husky_ur_description')
     declared_arguments = [
+        # World file worlds/<world>.sdf; the world inside the file has the same name
+        DeclareLaunchArgument('world', default_value='arena',
+                              description='World: arena (navigation) or wall (arm only)'),
         # No '-r': Gazebo starts paused, it is started below once the controllers are ready
-        DeclareLaunchArgument('gz_args', default_value='-v 1 ' + os.path.join(pkg_share, 'worlds', 'wall.sdf'),
+        DeclareLaunchArgument('gz_args',
+                              default_value=['-v 1 ', PathJoinSubstitution(
+                                  [pkg_share, 'worlds', [LaunchConfiguration('world'), '.sdf']])],
                               description='Arguments for gz_sim'),
     ]
 
@@ -33,6 +38,8 @@ def generate_launch_description():
     # The Clearpath meshes use package:// URIs: Gazebo finds them only if every
     # package's share/ folder is in its resource path (same approach as clearpath_gz)
     share_paths = [os.path.join(p, 'share') for p in os.environ['AMENT_PREFIX_PATH'].split(':')]
+    # Models of this package (the wall), included in the worlds as model://<name>
+    share_paths.append(os.path.join(pkg_share, 'models'))
     gz_resource_path = SetEnvironmentVariable('IGN_GAZEBO_RESOURCE_PATH', ':'.join(share_paths))
 
     robot_state_publisher_node = Node(
@@ -108,7 +115,7 @@ def generate_launch_description():
     
     # Start the simulation
     unpause_simulation = ExecuteProcess(
-        cmd=['ign', 'service', '-s', '/world/wall_world/control',
+        cmd=['ign', 'service', '-s', ['/world/', LaunchConfiguration('world'), '/control'],
              '--reqtype', 'ignition.msgs.WorldControl',
              '--reptype', 'ignition.msgs.Boolean',
              '--timeout', '3000', '--req', 'pause: false'],

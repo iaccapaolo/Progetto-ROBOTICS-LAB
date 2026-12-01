@@ -39,9 +39,9 @@ def payload_from_sdf(world_file, model_name):
 
 
 def generate_launch_description():
-    # The wall held by the gripper: its dynamic data are read from the world file
-    world_file = os.path.join(get_package_share_directory('husky_ur_description'), 'worlds', 'wall.sdf')
-    payload = payload_from_sdf(world_file, 'wall')
+    # The wall held by the gripper: its dynamic data are read from its model file
+    wall_model = os.path.join(get_package_share_directory('husky_ur_description'), 'models', 'wall', 'model.sdf')
+    payload = payload_from_sdf(wall_model, 'wall')
 
 
     # Robot in Gazebo, with its controllers (in place of iiwa.launch.py)

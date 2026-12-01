@@ -110,6 +110,10 @@ class Iiwa_pub_sub : public rclcpp::Node
             declare_parameter("start_delay", 2.0);               
             get_parameter("start_delay", start_delay_);
 
+            // first motion to end_position at start (course behaviour); false: hold the home pose until a goal arrives
+            declare_parameter("initial_motion", true);
+            get_parameter("initial_motion", initial_motion_);
+
             // Orientation parameters
             declare_parameter("Ko", 10.0);
             get_parameter("Ko", Ko_);
@@ -235,6 +239,12 @@ class Iiwa_pub_sub : public rclcpp::Node
                 {
                     p_ = planner_.circular_traj_cubic(t_);
                 }
+            }
+
+            // no first motion: the trajectory is already over, so the arm holds the spawn pose until a goal arrives
+            if (!initial_motion_){
+                t_ = traj_duration_;
+                RCLCPP_INFO(get_logger(), "No initial motion: holding the home pose, waiting for goals on /arm/goal_pose");
             }
 
             // // Retrieve the first trajectory point
@@ -593,7 +603,8 @@ class Iiwa_pub_sub : public rclcpp::Node
         double end_position_x_;
         double end_position_y_;
         double end_position_z_;
-
+        
+        bool initial_motion_;
         
         std::string base_link_, tip_link_;
         std::vector<std::string> joint_names_;

@@ -78,6 +78,6 @@ else
 	fi
 
 	xhost +local:root
-	docker run --privileged --rm -it --gpus all --env="NVIDIA_DRIVER_CAPABILITIES=all" --env="__NV_PRIME_RENDER_OFFLOAD=1" --env="__GLX_VENDOR_LIBRARY_NAME=nvidia" --name=$cont_name --net=host --env="DISPLAY=$DISPLAY" --volume="/tmp/.X11-unix:/tmp/.X11-unix:ro" --volume=/home/$USER/$fold_name:/home/user/ros2_ws/src $img_name "${@:4}"
+	docker run --privileged --rm -it --gpus all --env="NVIDIA_DRIVER_CAPABILITIES=all" --env="__NV_PRIME_RENDER_OFFLOAD=1" --env="__GLX_VENDOR_LIBRARY_NAME=nvidia" --name=$cont_name --net=host --env="DISPLAY=$DISPLAY" --env="TERM=xterm-256color" --volume="/tmp/.X11-unix:/tmp/.X11-unix:ro" --volume=/home/$USER/$fold_name:/home/user/ros2_ws/src $img_name "${@:4}"
 	xhost -local:root
 fi

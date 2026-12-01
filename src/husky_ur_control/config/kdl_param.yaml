@@ -1,10 +1,11 @@
 ros2_kdl_node:
   ros__parameters:
-    # First straight line, from the grasp point at start to this point (in arm_base_link):
-    # observation pose, 30 cm above the centre of the wall, so that the wrist camera sees the marker
+    # First straight line (only with initial_motion: true), from the grasp point at start to this point (in arm_base_link):
+    # observation pose, 40 cm above the centre of the wall: the wrist camera sees the marker even with the base
+    # 15 cm off the ideal pose (tolerance of the laser alignment)
     end_position_x: 0.55
     end_position_y: 0.0
-    end_position_z: 0.30
+    end_position_z: 0.40
     traj_duration: 4.0    # s
     acc_duration: 1.0     # s
     # Steps of the trajectory, one per joint state message (500 Hz x 4 s), so dt = 2 ms
@@ -34,6 +35,8 @@ ros2_kdl_node:
     start_delay: 2.0
     # Goals farther than this from arm_base_link are rejected (m)
     max_reach: 0.80
+    # First motion to end_position at start; false: the arm stays in the home pose until a goal arrives
+    initial_motion: false
 
 
 aruco_grasp_node:

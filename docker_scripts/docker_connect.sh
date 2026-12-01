@@ -57,4 +57,4 @@ then
 	docker container start $container_name
 fi
 
-docker container exec -it $container_name bash
+docker container exec -it -e TERM=xterm-256color $container_name bash

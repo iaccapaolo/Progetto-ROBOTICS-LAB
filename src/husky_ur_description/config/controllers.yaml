@@ -19,7 +19,7 @@ platform_velocity_controller:
     right_wheel_names: ["front_right_wheel_joint", "rear_right_wheel_joint"]
 
     wheel_separation: 0.555
-    wheel_separation_multiplier: 1.875
+    wheel_separation_multiplier: 1.90
     wheel_radius: 0.1651
 
     publish_rate: 50.0
