@@ -12,16 +12,17 @@
 #include <memory>
 #include <utility>
 #include <vector>
-
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/laser_scan.hpp"
 #include "geometry_msgs/msg/twist.hpp"
 #include "tf2/exceptions.h"
 #include "tf2_ros/buffer.h"
 #include "tf2_ros/transform_listener.h"
-
 #include "rclcpp_action/rclcpp_action.hpp"
 #include "husky_ur_interfaces/action/align_base.hpp"
+#include "tf2/LinearMath/Transform.h"
+#include "tf2/utils.h"
+#include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 
 
 using std::placeholders::_1;
@@ -52,12 +53,15 @@ public:
     lost_timeout_ = this->declare_parameter("lost_timeout", 2.0);         // s, wall not seen: the goal fails
     min_clearance_ = this->declare_parameter("min_clearance", 0.60);      // m, circumscribed radius of the footprint
     odom_frame_ = this->declare_parameter("odom_frame", std::string("odom"));  // frame where the goal is kept
+    base_frame_ = this->declare_parameter("base_frame", std::string("base_footprint"));  // frame of the base
     tf_buffer_ = std::make_unique<tf2_ros::Buffer>(this->get_clock());
     tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
 
-    publisher_ = this->create_publisher<geometry_msgs::msg::Twist>("/platform/cmd_vel_unstamped", 10);
+    // Relative topic names, remapped by the launch file (base controller now, a twist_mux input later)
+    publisher_ = this->create_publisher<geometry_msgs::msg::Twist>("cmd_vel", 10);
     subscription_ = this->create_subscription<sensor_msgs::msg::LaserScan>(
-      "/platform/scan", 10, std::bind(&LaserAlignNode::scan_callback, this, _1));
+      "scan", 10, std::bind(&LaserAlignNode::scan_callback, this, _1));
+  
 
     action_server_ = rclcpp_action::create_server<AlignBase>(this, "/platform/align_base",
       std::bind(&LaserAlignNode::handle_goal, this, _1, _2),
@@ -68,6 +72,9 @@ public:
   }
 
 private:
+  // How a goal ends
+  enum class Outcome { kSucceeded, kAborted, kCanceled };
+
   // Action server (tutorial "Writing an action server and client (C++)"): one alignment at a time
   rclcpp_action::GoalResponse handle_goal(const rclcpp_action::GoalUUID & uuid,
                                           std::shared_ptr<const AlignBase::Goal> goal)
@@ -113,65 +120,39 @@ private:
     }
     // Goal canceled by the client: stop the base and end the goal
     if (goal_handle_->is_canceling()) {
-      stop();
-      auto result = std::make_shared<AlignBase::Result>();
-      result->success = false;
-      result->message = "Alignment canceled";
-      goal_handle_->canceled(result);
-      goal_handle_.reset();
-      RCLCPP_INFO(this->get_logger(), "Alignment canceled");
+      end_goal(Outcome::kCanceled, "Alignment canceled");
       return;
     }
 
-    // Pose of the lidar in the base frame: fixed joint, read once from TF
+    // Pose of the lidar in the base frame (fixed joint, read once) and of the base in the odom frame (odometry)
     if (!lidar_found_) {
-      try {
-        auto tf = tf_buffer_->lookupTransform("base_footprint", msg.header.frame_id, tf2::TimePointZero);
-        lidar_x_ = tf.transform.translation.x;
-        lidar_y_ = tf.transform.translation.y;
-        const auto & q = tf.transform.rotation;
-        lidar_yaw_ = std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
-        lidar_found_ = true;
-      } catch (const tf2::TransformException & ex) {
-        RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000, "Lidar pose not available: %s", ex.what());
+      lidar_found_ = lookup_pose(base_frame_, msg.header.frame_id, lidar_);
+      if (!lidar_found_) {
         return;
       }
     }
-
-    // Pose of the base in the odom frame (wheel odometry), where the goal is kept
-    double bx, by, byaw;
-    try {
-      auto tf = tf_buffer_->lookupTransform(odom_frame_, "base_footprint", tf2::TimePointZero);
-      bx = tf.transform.translation.x;
-      by = tf.transform.translation.y;
-      const auto & q = tf.transform.rotation;
-      byaw = std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
-    } catch (const tf2::TransformException & ex) {
+    tf2::Transform base;
+    if (!lookup_pose(odom_frame_, base_frame_, base)) {
       stop();
-      RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000, "Base pose not available: %s", ex.what());
       return;
     }
-    const double c = std::cos(byaw);
-    const double s = std::sin(byaw);
+    const tf2::Transform odom_to_base = base.inverse();   // odom coordinates -> base coordinates
 
-    // Point i of the scan in the base frame; false if the ray has no echo
-    auto point = [&](int i, double & x, double & y) {
+    // Point i of the scan in the base frame: polar coordinates in the lidar frame, moved by the lidar pose;
+    // false if the ray has no echo
+    auto point = [&](int i, tf2::Vector3 & p) {
       const double r = msg.ranges[i];
       if (!(r > msg.range_min && r < msg.range_max)) {
         return false;
       }
-      const double a = lidar_yaw_ + msg.angle_min + i * msg.angle_increment;
-      x = lidar_x_ + r * std::cos(a);
-      y = lidar_y_ + r * std::sin(a);
+      const double a = msg.angle_min + i * msg.angle_increment;
+      p = lidar_ * tf2::Vector3(r * std::cos(a), r * std::sin(a), 0.0);
+      p.setZ(0.0);   // the scan plane: only x and y are used
       return true;
     };
 
-    // Expected wall centre in the base frame: the centre seen last, kept in odom, moved into the current base frame
-    double track_x = 0.0, track_y = 0.0;
-    if (has_goal_) {
-      track_x = c * (wall_ox_ - bx) + s * (wall_oy_ - by);
-      track_y = -s * (wall_ox_ - bx) + c * (wall_oy_ - by);
-    }
+    // Expected wall centre in the base frame: the centre seen last, kept in odom
+    const tf2::Vector3 track = odom_to_base * wall_odom_;
 
     // Seed of the wall segment. Wall not seen yet: the closest point in the search cone in front of the base.
     // Then: the point closest to the expected wall centre, so that the wall is followed while the base moves,
@@ -180,13 +161,13 @@ private:
     int seed = -1;
     double best = 0.0;
     for (int i = 0; i < n; ++i) {
-      double x, y;
-      if (!point(i, x, y)) {
+      tf2::Vector3 p;
+      if (!point(i, p)) {
         continue;
       }
       double key;
       if (has_goal_) {
-        key = std::hypot(x - track_x, y - track_y);
+        key = p.distance(track);
         if (key > track_distance_) {
           continue;
         }
@@ -204,76 +185,61 @@ private:
     }
 
     // Wall segment: points next to the seed, on both sides, until a jump larger than jump_distance
-    std::vector<std::pair<double, double>> wall;
+    std::vector<tf2::Vector3> wall;
     if (seed >= 0) {
-      double x0, y0;
-      point(seed, x0, y0);
-      wall.push_back({x0, y0});
+      tf2::Vector3 first;
+      point(seed, first);
+      wall.push_back(first);
       for (int dir : {-1, 1}) {
-        double prev_x = x0, prev_y = y0;
+        tf2::Vector3 prev = first;
         for (int i = seed + dir; i >= 0 && i < n; i += dir) {
-          double x, y;
-          if (!point(i, x, y) || std::hypot(x - prev_x, y - prev_y) > jump_distance_) {
+          tf2::Vector3 p;
+          if (!point(i, p) || p.distance(prev) > jump_distance_) {
             break;
           }
-          wall.push_back({x, y});
-          prev_x = x;
-          prev_y = y;
+          wall.push_back(p);
+          prev = p;
         }
       }
     }
     const bool seen = static_cast<int>(wall.size()) >= min_points_;
 
-    double cx = 0.0, cy = 0.0, nx = 0.0, ny = 0.0, face_distance = 0.0;
+    double face_distance = 0.0;
     if (seen) {
       // Line of the wall face (total least squares): centroid and principal direction of the points
+      tf2::Vector3 c(0.0, 0.0, 0.0);
       for (const auto & p : wall) {
-        cx += p.first;
-        cy += p.second;
+        c += p;
       }
-      cx /= wall.size();
-      cy /= wall.size();
+      c /= static_cast<double>(wall.size());
       double sxx = 0.0, syy = 0.0, sxy = 0.0;
       for (const auto & p : wall) {
-        const double dx = p.first - cx;
-        const double dy = p.second - cy;
-        sxx += dx * dx;
-        syy += dy * dy;
-        sxy += dx * dy;
+        const tf2::Vector3 d = p - c;
+        sxx += d.x() * d.x();
+        syy += d.y() * d.y();
+        sxy += d.x() * d.y();
       }
       const double phi = 0.5 * std::atan2(2.0 * sxy, sxx - syy);   // direction of the face
       // Normal of the face, pointing from the base into the wall
-      nx = -std::sin(phi);
-      ny = std::cos(phi);
-      if (nx * cx + ny * cy < 0.0) {
-        nx = -nx;
-        ny = -ny;
+      tf2::Vector3 normal(-std::sin(phi), std::cos(phi), 0.0);
+      if (normal.dot(c) < 0.0) {
+        normal = -normal;
       }
+      const double normal_yaw = std::atan2(normal.y(), normal.x());
 
       // Safety: face closer than the circumscribed radius, the base would hit the wall while turning
-      face_distance = nx * cx + ny * cy;
+      face_distance = normal.dot(c);
       if (face_distance < min_clearance_) {
-        stop();
-        auto result = std::make_shared<AlignBase::Result>();
-        result->success = false;
-        result->message = "too close to the wall";
-        result->wall_distance = face_distance;
-        result->yaw_error = std::atan2(ny, nx);
-        goal_handle_->abort(result);
-        goal_handle_.reset();
-        RCLCPP_WARN(this->get_logger(), "Alignment aborted: wall face at %.2f m, below min_clearance", face_distance);
+        end_goal(Outcome::kAborted, "too close to the wall", face_distance, normal_yaw);
         return;
       }
 
-      // Goal on the normal through the centre of the face, at target_distance, facing the wall:
-      // computed in the base frame, kept in odom together with the wall centre
-      const double gx_b = cx - target_distance_ * nx;
-      const double gy_b = cy - target_distance_ * ny;
-      goal_ox_ = bx + c * gx_b - s * gy_b;
-      goal_oy_ = by + s * gx_b + c * gy_b;
-      goal_oyaw_ = byaw + std::atan2(ny, nx);
-      wall_ox_ = bx + c * cx - s * cy;
-      wall_oy_ = by + s * cx + c * cy;
+      // Goal pose: on the normal through the centre of the face, at target_distance, x axis along the normal.
+      // Built in the base frame, kept in odom together with the wall centre
+      tf2::Quaternion facing;
+      facing.setRPY(0.0, 0.0, normal_yaw);
+      goal_odom_ = base * tf2::Transform(facing, c - target_distance_ * normal);
+      wall_odom_ = base * c;
       has_goal_ = true;
       last_seen_ = this->now();
     } else if (!has_goal_) {
@@ -284,11 +250,12 @@ private:
       return;
     }
 
-    // Errors with respect to the goal kept in odom, in the current base frame
-    const double gx = c * (goal_ox_ - bx) + s * (goal_oy_ - by);
-    const double gy = -s * (goal_ox_ - bx) + c * (goal_oy_ - by);
-    const double e_p = std::hypot(gx, gy);       // distance of the base centre from the goal point
-    const double e_psi = std::atan2(std::sin(goal_oyaw_ - byaw), std::cos(goal_oyaw_ - byaw));  // in (-pi, pi]
+    // Goal pose in the current base frame: its position is the position error, its yaw the yaw error
+    const tf2::Transform goal = odom_to_base * goal_odom_;
+    const double gx = goal.getOrigin().x();
+    const double gy = goal.getOrigin().y();
+    const double e_p = std::hypot(gx, gy);                  // distance of the base centre from the goal point
+    const double e_psi = tf2::getYaw(goal.getRotation());   // in (-pi, pi], from atan2
 
     // Diagnostics, once per second: wall visible, goal point (base frame), errors
     RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 1000,
@@ -336,17 +303,10 @@ private:
       cmd.linear.x = std::clamp(k_v_ * (face_distance - target_distance_), -max_v_, max_v_);
       cmd.angular.z = std::clamp(k_w_ * e_psi, -max_w_, max_w_);
     } else {
-      stop();
-      auto result = std::make_shared<AlignBase::Result>();
-      result->success = true;
-      result->message = "Base aligned";
-      result->wall_distance = nx * cx + ny * cy;
-      result->yaw_error = e_psi;
-      goal_handle_->succeed(result);
-      goal_handle_.reset();
       RCLCPP_INFO(this->get_logger(),
         "Base aligned: wall face at %.3f m, yaw error %.3f rad, position error %.3f m (%zu points)",
-        nx * cx + ny * cy, e_psi, e_p, wall.size());
+        face_distance, e_psi, e_p, wall.size());
+      end_goal(Outcome::kSucceeded, "Base aligned", face_distance, e_psi);
       return;
     }
     publisher_->publish(cmd);
@@ -370,23 +330,66 @@ private:
     }
   }
 
-  
+  // Pose of `child` in `parent` from TF; false, with a warning, if it is not available
+  bool lookup_pose(const std::string & parent, const std::string & child, tf2::Transform & pose)
+  {
+    try {
+      tf2::fromMsg(tf_buffer_->lookupTransform(parent, child, tf2::TimePointZero).transform, pose);
+      return true;
+    } catch (const tf2::TransformException & ex) {
+      RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
+        "Pose of %s in %s not available: %s", child.c_str(), parent.c_str(), ex.what());
+      return false;
+    }
+  }
+
+  // Ends the goal being executed with its result, stopping the base
+  void end_goal(Outcome outcome, const std::string & message, double wall_distance = 0.0, double yaw_error = 0.0)
+  {
+    stop();
+    auto result = std::make_shared<AlignBase::Result>();
+    result->success = (outcome == Outcome::kSucceeded);
+    result->message = message;
+    result->wall_distance = wall_distance;
+    result->yaw_error = yaw_error;
+    if (outcome == Outcome::kSucceeded) {
+      goal_handle_->succeed(result);
+    } else if (outcome == Outcome::kAborted) {
+      goal_handle_->abort(result);
+      RCLCPP_WARN(this->get_logger(), "Alignment aborted: %s", message.c_str());
+    } else {
+      goal_handle_->canceled(result);
+      RCLCPP_INFO(this->get_logger(), "Alignment canceled");
+    }
+    goal_handle_.reset();
+  }
+
+  // Ends the goal if the wall has not been seen for lost_timeout seconds
+  void check_lost(const std::string & reason)
+  {
+    if ((this->now() - last_seen_).seconds() > lost_timeout_) {
+      end_goal(Outcome::kAborted, reason);
+    }
+  }
+
+
   double target_distance_, search_angle_, jump_distance_;
   double k_v_, k_w_, max_v_, max_w_, align_angle_;
   double tolerance_distance_, tolerance_angle_, tolerance_normal_;
   double reposition_distance_, track_distance_, lost_timeout_, min_clearance_;
   int min_points_;
-  std::string odom_frame_;
+  std::string odom_frame_, base_frame_;
 
   // Goal pose and wall centre in the odom frame, valid once the wall has been seen; phase of the control
   bool has_goal_ = false;
   bool at_goal_ = false;
-  double goal_ox_ = 0.0, goal_oy_ = 0.0, goal_oyaw_ = 0.0;
-  double wall_ox_ = 0.0, wall_oy_ = 0.0;
+  tf2::Transform goal_odom_ = tf2::Transform::getIdentity();
+  tf2::Vector3 wall_odom_{0.0, 0.0, 0.0};
   rclcpp::Time last_seen_;    // last scan with the wall, to abort when it is lost
 
+  // Pose of the lidar in the base frame, read once from TF
   bool lidar_found_ = false;
-  double lidar_x_ = 0.0, lidar_y_ = 0.0, lidar_yaw_ = 0.0;
+  tf2::Transform lidar_ = tf2::Transform::getIdentity();
 
   std::unique_ptr<tf2_ros::Buffer> tf_buffer_;
   std::shared_ptr<tf2_ros::TransformListener> tf_listener_;

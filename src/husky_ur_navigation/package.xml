@@ -16,7 +16,8 @@
   <depend>tf2_ros</depend>
   <depend>rclcpp_action</depend>
   <depend>husky_ur_interfaces</depend>
-
+  <depend>tf2_geometry_msgs</depend>
+  
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>slam_toolbox</exec_depend>

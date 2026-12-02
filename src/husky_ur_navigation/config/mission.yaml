@@ -1,0 +1,18 @@
+# Parameters of the mission coordinator (mission_coordinator.py). The final goal comes from the launch arguments.
+mission_coordinator:
+  ros__parameters:
+    target_distance: 0.75      # m, wall face from the base centre after the alignment
+    align_timeout: 60.0        # s
+    step_timeout: 30.0         # s, one arm motion or one grasp step
+    retries: 3                 # attempts of the approach and grasp steps
+    # Obstacle check against the static map
+    map_tolerance: 0.15        # m, obstacle cells this close to a mapped wall are walls
+    min_cells: 3               # obstacle cells needed to accept an obstacle
+    # Arm poses by name: grasp point in arm_base_link, position (m) and orientation as roll, pitch, yaw (rad)
+    poses:
+      observation:             # camera above the marker, 40 cm above the wall
+        position: [0.62, 0.0, 0.40]
+        rpy: [0.0, 3.14159265, 0.0]
+      travel:                  # while the base moves; for now the observation pose
+        position: [0.62, 0.0, 0.40]
+        rpy: [0.0, 3.14159265, 0.0]

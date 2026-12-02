@@ -103,12 +103,13 @@ def generate_launch_description():
         output='screen',
     )
 
-    # Grasp goals from the marker pose, sent to ros2_kdl_node on /arm/goal_pose
+    # Grasp steps from the wall pose (here the ArUco marker pose), arm motions through the MoveArm action
     aruco_grasp = Node(
         package='husky_ur_control',
         executable='aruco_grasp_node',
         output='screen',
         parameters=[LaunchConfiguration("params_file"), {'use_sim_time': True}],
+        remappings=[('wall_pose', '/aruco_single/pose')],
     )
 
 

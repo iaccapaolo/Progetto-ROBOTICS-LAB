@@ -1,9 +1,11 @@
-// Grasp sequence driven by the ArUco marker on the wall, as an action server (/arm/grasp_step).
-// Keeps the latest marker pose (published by aruco_ros in arm_base_link) and, for each step,
-// sends goals to the MoveArm action of ros2_kdl_node and attach/detach requests to the gripper,
-// after checking with TF that the gripper is where it should be.
+// Grasp sequence driven by the pose of the wall, as an action server (/arm/grasp_step).
+// Keeps the latest wall pose (topic wall_pose, remapped by the launch file: the ArUco marker of aruco_ros now,
+// a markerless detector later) and, for each step, sends goals to the MoveArm action of ros2_kdl_node and
+// attach/detach requests to the gripper, after checking with TF that the gripper is where it should be.
 
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <memory>
 #include <string>
 #include <vector>
@@ -17,11 +19,12 @@
 #include "tf2/exceptions.h"
 #include "tf2_ros/buffer.h"
 #include "tf2_ros/transform_listener.h"
+#include "tf2_kdl/tf2_kdl.hpp"
 #include "rclcpp_action/rclcpp_action.hpp"
 #include "husky_ur_interfaces/action/move_arm.hpp"
 #include "husky_ur_interfaces/action/grasp_step.hpp"
-
 #include <kdl/frames.hpp>
+
 
 using std::placeholders::_1;
 using std::placeholders::_2;
@@ -76,12 +79,14 @@ class ArucoGraspNode : public rclcpp::Node
             tf_buffer_ = std::make_unique<tf2_ros::Buffer>(this->get_clock());
             tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
 
-            markerSubscriber_ = this->create_subscription<geometry_msgs::msg::PoseStamped>(
-                "/aruco_single/pose", 10, std::bind(&ArucoGraspNode::marker_subscriber, this, _1));
+            // pose of the wall, from any detector (remapped by the launch file)
+            wallSubscriber_ = this->create_subscription<geometry_msgs::msg::PoseStamped>(
+                "wall_pose", 10, std::bind(&ArucoGraspNode::wall_pose_subscriber, this, _1));
             gripperSubscriber_ = this->create_subscription<std_msgs::msg::String>(
                 "/arm/gripper/state", 10, std::bind(&ArucoGraspNode::gripper_subscriber, this, _1));
             attachPublisher_ = this->create_publisher<std_msgs::msg::Empty>("/arm/gripper/attach", 10);
             detachPublisher_ = this->create_publisher<std_msgs::msg::Empty>("/arm/gripper/detach", 10);
+
 
             // client of the arm motions of ros2_kdl_node, server of the grasp steps
             move_client_ = rclcpp_action::create_client<MoveArm>(this, "/arm/move_arm");
@@ -96,27 +101,29 @@ class ArucoGraspNode : public rclcpp::Node
 
     private:
 
-        // latest marker pose, with its time stamp
-        void marker_subscriber(const geometry_msgs::msg::PoseStamped& msg){
+        // How a step ends
+        enum class Outcome { kSucceeded, kAborted, kCanceled };
+
+        // latest wall pose, with its time stamp
+        void wall_pose_subscriber(const geometry_msgs::msg::PoseStamped& msg){
             if (msg.header.frame_id != reference_frame_){
-                RCLCPP_WARN_ONCE(get_logger(), "Marker pose in frame '%s', expected '%s': ignored",
+                RCLCPP_WARN_ONCE(get_logger(), "Wall pose in frame '%s', expected '%s': ignored",
                                  msg.header.frame_id.c_str(), reference_frame_.c_str());
                 return;
             }
-            last_marker_ = msg;
-            marker_seen_ = true;
+            last_wall_ = msg;
+            wall_seen_ = true;
         }
 
-        // state of the detachable joint: ends the attach step; after a release, move up once the wall is free
+        // state of the detachable joint: ends the attach step; after a release, move back once the wall is free
         void gripper_subscriber(const std_msgs::msg::String& msg){
             attached_ = (msg.data == "attached");
             if (attached_ && waiting_attach_){
-                finish_step(true, "Wall attached");
+                finish_step(Outcome::kSucceeded, "Wall attached");
             }
             if (msg.data == "detached" && releasing_){
                 releasing_ = false;
-                send_move(place_position_[0], place_position_[1],
-                          target_.position.z + retreat_height_, place_yaw_);
+                send_move(backed_off(place_, retreat_height_));
             }
         }
 
@@ -155,25 +162,20 @@ class ArucoGraspNode : public rclcpp::Node
             const std::string cmd = goal_handle->get_goal()->command;
             RCLCPP_INFO(get_logger(), "Step '%s'", cmd.c_str());
             if (cmd != "attach" && !move_client_->action_server_is_ready()){
-                finish_step(false, "MoveArm action server not available");
+                finish_step(Outcome::kAborted, "MoveArm action server not available");
                 return;
             }
             std::string reason = run_step(cmd);
             if (!reason.empty()){
-                finish_step(false, reason);
+                finish_step(Outcome::kAborted, reason);
             }
         }
 
-        // goal of the grasp point (gripper looking down, turned by yaw about the vertical) sent to ros2_kdl_node
-        void send_move(double x, double y, double z, double yaw){
-            KDL::Rotation R_goal = KDL::Rotation::RotZ(yaw)*KDL::Rotation::RotY(M_PI);
+        // goal of the grasp point sent to ros2_kdl_node
+        void send_move(const KDL::Frame& goal_frame){
             MoveArm::Goal goal;
-            goal.pose.position.x = x;
-            goal.pose.position.y = y;
-            goal.pose.position.z = z;
-            R_goal.GetQuaternion(goal.pose.orientation.x, goal.pose.orientation.y,
-                                 goal.pose.orientation.z, goal.pose.orientation.w);
-            last_goal_ = goal.pose.position;
+            goal.pose = tf2::toMsg(goal_frame);
+            last_goal_ = goal_frame.p;
 
             // client side of the tutorial: three callbacks, none of them blocks the executor
             auto options = rclcpp_action::Client<MoveArm>::SendGoalOptions();
@@ -181,13 +183,14 @@ class ArucoGraspNode : public rclcpp::Node
             options.feedback_callback = std::bind(&ArucoGraspNode::move_feedback, this, _1, _2);
             options.result_callback = std::bind(&ArucoGraspNode::move_result, this, _1);
             move_client_->async_send_goal(goal, options);
-            RCLCPP_INFO(get_logger(), "Goal sent: [%.4f, %.4f, %.4f], yaw %.3f rad", x, y, z, yaw);
+            RCLCPP_INFO(get_logger(), "Goal sent: [%.4f, %.4f, %.4f]",
+                        goal_frame.p.x(), goal_frame.p.y(), goal_frame.p.z());
         }
 
         // ros2_kdl_node accepted or rejected the motion
         void move_response(const GoalHandleMoveArm::SharedPtr & goal_handle){
             if (!goal_handle){
-                if (step_handle_) finish_step(false, "arm goal rejected by ros2_kdl_node (see its log)");
+                if (step_handle_) finish_step(Outcome::kAborted, "arm goal rejected by ros2_kdl_node (see its log)");
                 return;
             }
             move_handle_ = goal_handle;
@@ -206,80 +209,98 @@ class ArucoGraspNode : public rclcpp::Node
             move_handle_.reset();
             if (!step_handle_) return;
             if (result.code == rclcpp_action::ResultCode::CANCELED){
-                auto step_result = std::make_shared<GraspStep::Result>();
-                step_result->success = false;
-                step_result->message = "Step canceled";
-                step_handle_->canceled(step_result);
-                step_handle_.reset();
-                retry_ = false;
-                RCLCPP_INFO(get_logger(), "Step canceled");
+                finish_step(Outcome::kCanceled, "Step canceled");
             }
             else if (result.code != rclcpp_action::ResultCode::SUCCEEDED){
-                finish_step(false, "arm motion failed: " + result.result->message);
+                finish_step(Outcome::kAborted, "arm motion failed: " + result.result->message);
             }
             else if (retry_){
-                finish_step(false, "the wall moved: new approach done, send 'grasp' again");
+                finish_step(Outcome::kAborted, "the wall moved: new approach done, send 'grasp' again");
             }
             else {
-                finish_step(true, "Motion completed");
+                finish_step(Outcome::kSucceeded, "Motion completed");
             }
         }
 
         // ends the step being executed, with its result
-        void finish_step(bool success, const std::string& message){
+        void finish_step(Outcome outcome, const std::string& message){
             auto result = std::make_shared<GraspStep::Result>();
-            result->success = success;
+            result->success = (outcome == Outcome::kSucceeded);
             result->message = message;
-            if (success){
+            if (outcome == Outcome::kSucceeded){
                 step_handle_->succeed(result);
                 RCLCPP_INFO(get_logger(), "Step done: %s", message.c_str());
-            } else {
+            } else if (outcome == Outcome::kAborted){
                 step_handle_->abort(result);
                 RCLCPP_WARN(get_logger(), "Step failed: %s", message.c_str());
+            } else {
+                step_handle_->canceled(result);
+                RCLCPP_INFO(get_logger(), "Step canceled");
             }
             step_handle_.reset();
             waiting_attach_ = false;
             retry_ = false;
         }
 
-        void set_target(const geometry_msgs::msg::Pose& pose){
-            target_ = pose;
-            target_yaw_ = marker_yaw(pose);
+        // Gripper orientation for a grasp on the wall: tool z axis into the plate. The top of the wall is
+        // horizontal, so the wall rotation is reduced to its yaw (roll and pitch are detection noise);
+        // for a tilted wall this becomes R_wall * Ry(pi)
+        static KDL::Rotation grasp_rotation(const KDL::Rotation& R_wall){
+            double roll, pitch, yaw;
+            R_wall.GetRPY(roll, pitch, yaw);
+            return KDL::Rotation::RotZ(yaw)*KDL::Rotation::RotY(M_PI);
+        }
+
+        // grasp frame on a wall pose: centre of the plate, gripper orientation
+        static KDL::Frame grasp_frame(const geometry_msgs::msg::Pose& wall){
+            KDL::Frame F;
+            tf2::fromMsg(wall, F);
+            return KDL::Frame(grasp_rotation(F.M), F.p);
+        }
+
+        // frame at distance h from F, back along the tool z axis (above F for a gripper looking down)
+        static KDL::Frame backed_off(const KDL::Frame& F, double h){
+            return KDL::Frame(F.M, F.p - h*F.M.UnitZ());
+        }
+
+        // angle of the rotation from Ra to Rb: the whole orientation error in one number
+        static double rotation_angle(const KDL::Rotation& Ra, const KDL::Rotation& Rb){
+            KDL::Vector axis;
+            return (Ra.Inverse()*Rb).GetRotAngle(axis);
+        }
+
+        // grasp frame on the wall and at the deposit (given point and yaw, at the height of the plate)
+        void set_target(const geometry_msgs::msg::Pose& wall){
+            target_ = grasp_frame(wall);
+            place_ = KDL::Frame(KDL::Rotation::RotZ(place_yaw_)*KDL::Rotation::RotY(M_PI),
+                                KDL::Vector(place_position_[0], place_position_[1], target_.p.z()));
             target_set_ = true;
         }
 
-        // the latest detection is recent (the marker is in view now)
-        bool marker_fresh(){
-            if (!marker_seen_) return false;
-            double age = (this->get_clock()->now() - rclcpp::Time(last_marker_.header.stamp)).seconds();
+        // the latest wall pose is recent (the wall is in view now)
+        bool wall_fresh(){
+            if (!wall_seen_) return false;
+            double age = (this->get_clock()->now() - rclcpp::Time(last_wall_.header.stamp)).seconds();
             return age < max_marker_age_;
         }
 
-        // measured pose of the gripper from TF: position and yaw about the vertical
-        bool gripper_pose(double& x, double& y, double& z, double& yaw){
-            geometry_msgs::msg::TransformStamped tf;
+        // measured pose of the gripper from TF
+        bool measured_gripper(KDL::Frame& G){
             try {
-                tf = tf_buffer_->lookupTransform(reference_frame_, gripper_frame_, tf2::TimePointZero);
+                G = tf2::transformToKDL(
+                    tf_buffer_->lookupTransform(reference_frame_, gripper_frame_, tf2::TimePointZero));
+                return true;
             } catch (const tf2::TransformException& ex) {
                 RCLCPP_WARN(get_logger(), "No gripper pose from TF: %s", ex.what());
                 return false;
             }
-            x = tf.transform.translation.x;
-            y = tf.transform.translation.y;
-            z = tf.transform.translation.z;
-            const auto& q = tf.transform.rotation;
-            KDL::Rotation R = KDL::Rotation::Quaternion(q.x, q.y, q.z, q.w);
-            // R = Rz(yaw) Ry(pi): its second column is (-sin(yaw), cos(yaw), 0)
-            yaw = std::atan2(-R(0, 1), R(1, 1));
-            return true;
         }
 
         // the gripper is within arrive_tol of the last goal sent
         bool arrived(){
-            double x, y, z, yaw;
-            if (!gripper_pose(x, y, z, yaw)) return false;
-            double d = std::sqrt(std::pow(x - last_goal_.x, 2) + std::pow(y - last_goal_.y, 2) +
-                                 std::pow(z - last_goal_.z, 2));
+            KDL::Frame G;
+            if (!measured_gripper(G)) return false;
+            double d = (G.p - last_goal_).Norm();
             if (d >= arrive_tol_){
                 RCLCPP_WARN(get_logger(), "Gripper %.1f mm from the last goal (tolerance %.1f mm)",
                             1000*d, 1000*arrive_tol_);
@@ -287,81 +308,64 @@ class ArucoGraspNode : public rclcpp::Node
             return d < arrive_tol_;
         }
 
-        // yaw of the marker about the vertical (the top of the wall is horizontal)
-        static double marker_yaw(const geometry_msgs::msg::Pose& pose){
-            const auto& q = pose.orientation;
-            KDL::Rotation R = KDL::Rotation::Quaternion(q.x, q.y, q.z, q.w);
-            return std::atan2(R(1, 0), R(0, 0));
-        }
-
-        // difference of two angles, in (-pi, pi]
-        static double angle_diff(double a, double b){
-            return std::atan2(std::sin(a - b), std::cos(a - b));
-        }
-
         // starts a step; returns why it cannot be done, empty if it started
         std::string run_step(const std::string& cmd){
             if (cmd == "approach"){
-                if (!marker_fresh()) return "marker not visible";
-                // snapshot of the marker pose, the target of the whole grasp
-                set_target(last_marker_.pose);
-                RCLCPP_INFO(get_logger(), "Marker at [%.4f, %.4f, %.4f], yaw %.3f rad",
-                            target_.position.x, target_.position.y, target_.position.z, target_yaw_);
-                send_move(target_.position.x, target_.position.y,
-                          target_.position.z + approach_height_, target_yaw_);
+                if (!wall_fresh()) return "wall not visible";
+                // snapshot of the wall pose, the target of the whole grasp
+                set_target(last_wall_.pose);
+                RCLCPP_INFO(get_logger(), "Wall at [%.4f, %.4f, %.4f]",
+                            target_.p.x(), target_.p.y(), target_.p.z());
+                send_move(backed_off(target_, approach_height_));
             }
             else if (cmd == "grasp"){
                 if (!target_set_) return "send 'approach' first";
                 if (!arrived()) return "the arm is not at the approach pose";
-                if (!marker_fresh()) return "marker not visible from the approach pose";
-                // look at the marker again: if the wall moved, approach its new pose
-                const auto& p = last_marker_.pose.position;
-                double d = std::sqrt(std::pow(p.x - target_.position.x, 2) +
-                                     std::pow(p.y - target_.position.y, 2) +
-                                     std::pow(p.z - target_.position.z, 2));
-                double dyaw = angle_diff(marker_yaw(last_marker_.pose), target_yaw_);
-                if (d > move_tol_ || std::fabs(dyaw) > yaw_tol_){
-                    RCLCPP_WARN(get_logger(), "The wall moved (%.1f mm, %.3f rad): new approach", 1000*d, dyaw);
-                    set_target(last_marker_.pose);
+                if (!wall_fresh()) return "wall not visible from the approach pose";
+                // look at the wall again: if it moved, approach its new pose
+                const KDL::Frame seen = grasp_frame(last_wall_.pose);
+                double d = (seen.p - target_.p).Norm();
+                double angle = rotation_angle(target_.M, seen.M);
+                if (d > move_tol_ || angle > yaw_tol_){
+                    RCLCPP_WARN(get_logger(), "The wall moved (%.1f mm, %.3f rad): new approach", 1000*d, angle);
+                    set_target(last_wall_.pose);
                     retry_ = true;   // the step ends with success false once the arm is at the new approach pose
-                    send_move(target_.position.x, target_.position.y,
-                              target_.position.z + approach_height_, target_yaw_);
+                    send_move(backed_off(target_, approach_height_));
                     return "";
                 }
-                send_move(target_.position.x, target_.position.y,
-                          target_.position.z - grasp_depth_, target_yaw_);
+                send_move(backed_off(target_, -grasp_depth_));   // grasp_depth into the plate
             }
             else if (cmd == "attach"){
                 if (!target_set_) return "no target";
                 if (!arrived()) return "the arm has not reached the grasp pose";
-                double gx, gy, gz, gyaw;
-                if (!gripper_pose(gx, gy, gz, gyaw)) return "no gripper pose from TF";
-                // the magnet holds only if the gripper is on the plate, centred and aligned
-                double dxy = std::hypot(gx - target_.position.x, gy - target_.position.y);
-                double dz = std::fabs(gz - target_.position.z);
-                double dyaw = std::fabs(angle_diff(gyaw, target_yaw_));
-                if (dxy > xy_tol_ || dz > z_tol_ || dyaw > yaw_tol_){
+                KDL::Frame G;
+                if (!measured_gripper(G)) return "no gripper pose from TF";
+                // the magnet holds only if the gripper is on the plate: offset along the approach axis (height),
+                // offset across it (centring) and rotation with respect to the grasp frame
+                const KDL::Vector e = G.p - target_.p;
+                const KDL::Vector axis = target_.M.UnitZ();
+                double dz = std::fabs(KDL::dot(e, axis));
+                double dxy = (e - KDL::dot(e, axis)*axis).Norm();
+                double angle = rotation_angle(target_.M, G.M);
+                if (dxy > xy_tol_ || dz > z_tol_ || angle > yaw_tol_){
                     char reason[100];
-                    std::snprintf(reason, sizeof(reason), "gripper off the plate (xy %.1f mm, z %.1f mm, yaw %.3f rad)",
-                                  1000*dxy, 1000*dz, dyaw);
+                    std::snprintf(reason, sizeof(reason), "gripper off the plate (xy %.1f mm, z %.1f mm, %.3f rad)",
+                                  1000*dxy, 1000*dz, angle);
                     return reason;
                 }
                 waiting_attach_ = true;   // the step ends when the gripper state becomes 'attached'
                 attachPublisher_->publish(std_msgs::msg::Empty());
-                RCLCPP_INFO(get_logger(), "Attach sent (xy %.1f mm, z %.1f mm, yaw %.3f rad)",
-                            1000*dxy, 1000*dz, dyaw);
+                RCLCPP_INFO(get_logger(), "Attach sent (xy %.1f mm, z %.1f mm, %.3f rad)",
+                            1000*dxy, 1000*dz, angle);
             }
             else if (cmd == "lift" || cmd == "place" || cmd == "lower"){
                 if (!attached_) return "the wall is not attached";
                 if (cmd == "lift")
-                    send_move(target_.position.x, target_.position.y,
-                              target_.position.z + lift_height_, target_yaw_);
+                    send_move(backed_off(target_, lift_height_));
                 else if (cmd == "place")
-                    send_move(place_position_[0], place_position_[1],
-                              target_.position.z + lift_height_, place_yaw_);
+                    send_move(backed_off(place_, lift_height_));
                 else
-                    send_move(place_position_[0], place_position_[1],
-                              target_.position.z + drop_height_, place_yaw_);
+                    send_move(backed_off(place_, drop_height_));
             }
             else if (cmd == "release"){
                 if (!attached_) return "the wall is not attached";
@@ -374,7 +378,7 @@ class ArucoGraspNode : public rclcpp::Node
         }
 
 
-        rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr markerSubscriber_;
+        rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr wallSubscriber_;
         rclcpp::Subscription<std_msgs::msg::String>::SharedPtr gripperSubscriber_;
         rclcpp::Publisher<std_msgs::msg::Empty>::SharedPtr attachPublisher_;
         rclcpp::Publisher<std_msgs::msg::Empty>::SharedPtr detachPublisher_;
@@ -391,11 +395,11 @@ class ArucoGraspNode : public rclcpp::Node
         double arrive_tol_, xy_tol_, z_tol_, yaw_tol_, move_tol_, max_marker_age_;
         std::string reference_frame_, gripper_frame_;
 
-        geometry_msgs::msg::PoseStamped last_marker_;   // latest detection
-        geometry_msgs::msg::Pose target_;               // marker pose used for the grasp
-        geometry_msgs::msg::Point last_goal_;           // last goal sent to the MoveArm action
-        double target_yaw_ = 0.0;
-        bool marker_seen_ = false;
+        geometry_msgs::msg::PoseStamped last_wall_;   // latest wall pose
+        KDL::Frame target_;                          // grasp frame on the wall, frozen at the approach
+        KDL::Frame place_;                           // grasp frame at the deposit
+        KDL::Vector last_goal_;                      // position of the last goal sent to MoveArm
+        bool wall_seen_ = false;
         bool target_set_ = false;
         bool attached_ = false;
         bool releasing_ = false;

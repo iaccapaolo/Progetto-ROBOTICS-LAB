@@ -17,13 +17,14 @@ find_package(std_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(tf2 REQUIRED)
 find_package(tf2_ros REQUIRED)
+find_package(tf2_kdl REQUIRED)
 find_package(rclcpp_action REQUIRED)
 find_package(husky_ur_interfaces REQUIRED)
+
 
 # uncomment the following section in order to fill in
 # further dependencies manually.
 # find_package(<dependency> REQUIRED)
-
 add_executable(ros2_kdl_node src/ros2_kdl_node.cpp src/kdl_robot.cpp src/kdl_planner.cpp src/kdl_control.cpp)
 target_include_directories(ros2_kdl_node PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -52,6 +53,7 @@ ament_target_dependencies(aruco_grasp_node
   orocos_kdl
   tf2
   tf2_ros
+  tf2_kdl
   husky_ur_interfaces)
 
 install(TARGETS ros2_kdl_node aruco_grasp_node

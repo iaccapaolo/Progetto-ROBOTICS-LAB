@@ -6,13 +6,12 @@ Navigation starts nav_delay seconds after the simulation, when the robot is in G
 """
 
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, TimerAction
+from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, TimerAction
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
-from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, TimerAction
 
 def generate_launch_description():
     world = LaunchConfiguration('world')
@@ -58,13 +57,17 @@ def generate_launch_description():
         package='husky_ur_navigation',
         executable='laser_align_node',
         parameters=[{'use_sim_time': True}],
+        # Relative topics of the node: commands to the base controller, front lidar
+        remappings=[('cmd_vel', '/platform/cmd_vel_unstamped'),
+                    ('scan', '/platform/scan')],
         output='screen',
     )
 
     coordinator = Node(
         package='husky_ur_navigation',
         executable='mission_coordinator.py',
-        parameters=[{'use_sim_time': True,
+        parameters=[PathJoinSubstitution([FindPackageShare('husky_ur_navigation'), 'config', 'mission.yaml']),
+                    {'use_sim_time': True,
                      'goal_x': LaunchConfiguration('goal_x'),
                      'goal_y': LaunchConfiguration('goal_y'),
                      'goal_yaw': LaunchConfiguration('goal_yaw')}],

@@ -13,10 +13,21 @@ find_package(geometry_msgs REQUIRED)
 find_package(tf2 REQUIRED)
 find_package(tf2_ros REQUIRED)
 find_package(husky_ur_interfaces REQUIRED)
+find_package(tf2_geometry_msgs REQUIRED)
 
 # C++ nodes
 add_executable(laser_align_node src/laser_align_node.cpp)
-ament_target_dependencies(laser_align_node rclcpp rclcpp_action sensor_msgs geometry_msgs tf2 tf2_ros husky_ur_interfaces)
+ament_target_dependencies(
+  laser_align_node 
+  rclcpp
+  rclcpp_action
+  sensor_msgs 
+  geometry_msgs 
+  tf2 
+  tf2_ros 
+  tf2_geometry_msgs 
+  husky_ur_interfaces
+)
 
 install(TARGETS laser_align_node
   DESTINATION lib/${PROJECT_NAME}

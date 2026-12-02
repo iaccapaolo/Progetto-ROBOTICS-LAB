@@ -62,8 +62,13 @@ class BlockedPassageNavigator(BasicNavigator):
                     return False
         return True
 
-    def find_obstacle(self):
-        """Centroid, in the map frame, of the lethal cells of the global costmap that are free in the static map."""
+    def check_obstacle(self):
+        """Is the blockage due to an obstacle that can be removed? Its position in the map frame, or None.
+
+        Here: centroid of the lethal cells of the global costmap that are free in the static map. In an unknown
+        environment, without a static map, this method is replaced (e.g. the obstacle classified by the camera);
+        the mission does not change.
+        """
         while self.map is None:
             rclpy.spin_once(self, timeout_sec=0.1)
         # The recovery that revealed the blockage cleared the global costmap: retry while the lidar marks it again
@@ -118,7 +123,7 @@ def run(navigator):
         return
 
     navigator.warn('Path to the goal blocked: Nav2 started a recovery, goal canceled')
-    obstacle = navigator.find_obstacle()
+    obstacle = navigator.check_obstacle()
     if obstacle is None:
         navigator.error('No obstacle outside the map in the global costmap')
         return

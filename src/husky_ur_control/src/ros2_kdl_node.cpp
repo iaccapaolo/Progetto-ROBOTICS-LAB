@@ -340,12 +340,7 @@ class Iiwa_pub_sub : public rclcpp::Node
             if (goal_handle_ && goal_handle_->is_canceling()){
                 t_ = traj_duration_;
                 moving_ = false;
-                auto result = std::make_shared<MoveArm::Result>();
-                result->success = false;
-                result->message = "Motion canceled";
-                result->final_error = err_last_;
-                goal_handle_->canceled(result);
-                goal_handle_.reset();
+                end_motion(true);
                 RCLCPP_INFO(get_logger(), "Motion canceled");
             }
 
@@ -491,14 +486,7 @@ class Iiwa_pub_sub : public rclcpp::Node
                         "Orientation error [mrad]: mean %.3f, max %.3f, final %.3f",
                         1000*err_sum_/err_steps_, 1000*err_max_, 1000*err_last_,
                         1000*o_err_sum_/err_steps_, 1000*o_err_max_, 1000*o_err_last_);
-                    if (goal_handle_){
-                        auto result = std::make_shared<MoveArm::Result>();
-                        result->success = true;
-                        result->message = "Motion completed";
-                        result->final_error = err_last_;
-                        goal_handle_->succeed(result);
-                        goal_handle_.reset();
-                    }
+                    end_motion(false);
                 }
                 
                 // Send joint velocity commands
@@ -593,6 +581,18 @@ class Iiwa_pub_sub : public rclcpp::Node
         void handle_accepted(const std::shared_ptr<GoalHandleMoveArm> goal_handle){
             goal_handle_ = goal_handle;
             start_motion(goal_handle->get_goal()->pose);
+        }
+
+        // ends the action goal being executed, if any, with the final error of the motion
+        void end_motion(bool canceled){
+            if (!goal_handle_) return;
+            auto result = std::make_shared<MoveArm::Result>();
+            result->success = !canceled;
+            result->message = canceled ? "Motion canceled" : "Motion completed";
+            result->final_error = err_last_;
+            if (canceled) goal_handle_->canceled(result);
+            else goal_handle_->succeed(result);
+            goal_handle_.reset();
         }
         
         void gripper_subscriber(const std_msgs::msg::String& msg){

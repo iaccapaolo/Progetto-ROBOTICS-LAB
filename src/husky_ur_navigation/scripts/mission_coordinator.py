@@ -20,13 +20,25 @@ from husky_ur_interfaces.action import AlignBase, GraspStep, MoveArm
 import rclpy
 from rclpy.action import ActionClient
 
+def quaternion_from_rpy(roll, pitch, yaw):
+    """Quaternion (x, y, z, w) of R = Rz(yaw) Ry(pitch) Rx(roll), the convention of setRPY in tf2 and of RPY in KDL."""
+    cr, sr = math.cos(roll / 2.0), math.sin(roll / 2.0)
+    cp, sp = math.cos(pitch / 2.0), math.sin(pitch / 2.0)
+    cy, sy = math.cos(yaw / 2.0), math.sin(yaw / 2.0)
+    return (sr * cp * cy - cr * sp * sy,
+            cr * sp * cy + sr * cp * sy,
+            cr * cp * sy - sr * sp * cy,
+            cr * cp * cy + sr * sp * sy)
 
 class MissionCoordinator(BlockedPassageNavigator):
 
     def __init__(self):
         super().__init__('mission_coordinator')
         self.declare_parameter('target_distance', 0.75)             # m, wall face from the base centre
-        self.declare_parameter('observation', [0.62, 0.0, 0.40])    # m, grasp point in arm_base_link: camera above the marker
+        # Arm poses by name (config/mission.yaml): position of the grasp point in arm_base_link, roll, pitch, yaw
+        for name in ('observation', 'travel'):
+            self.declare_parameter(f'poses.{name}.position', [0.62, 0.0, 0.40])
+            self.declare_parameter(f'poses.{name}.rpy', [0.0, math.pi, 0.0])
         self.declare_parameter('align_timeout', 60.0)               # s
         self.declare_parameter('step_timeout', 30.0)                # s, one arm motion or one grasp step
         self.declare_parameter('retries', 3)                        # attempts of the approach and grasp steps
@@ -71,13 +83,15 @@ class MissionCoordinator(BlockedPassageNavigator):
         goal.target_distance = self.param('target_distance')
         return self.run_action(self.align_client, goal, self.param('align_timeout'), 'Alignment')
 
-    def move_arm(self, position):
+    def move_arm(self, pose_name):
+        """Arm to the pose with this name (poses.<name> in config/mission.yaml)."""
         goal = MoveArm.Goal()
-        goal.pose.position.x, goal.pose.position.y, goal.pose.position.z = position
-        # Gripper and camera looking down: rotation of pi about y, quaternion (0, 1, 0, 0)
-        goal.pose.orientation.y = 1.0
-        goal.pose.orientation.w = 0.0
-        return self.run_action(self.move_client, goal, self.param('step_timeout'), 'Arm motion')
+        position = goal.pose.position
+        orientation = goal.pose.orientation
+        position.x, position.y, position.z = self.param(f'poses.{pose_name}.position')
+        orientation.x, orientation.y, orientation.z, orientation.w = quaternion_from_rpy(
+            *self.param(f'poses.{pose_name}.rpy'))
+        return self.run_action(self.move_client, goal, self.param('step_timeout'), f'Arm to {pose_name}')
 
     def grasp_step(self, command):
         goal = GraspStep.Goal()
@@ -86,7 +100,7 @@ class MissionCoordinator(BlockedPassageNavigator):
 
     def remove_wall(self):
         """Observation pose, grasp sequence, arm back to the observation pose. True if the wall was removed."""
-        if not self.move_arm(self.param('observation')):
+        if not self.move_arm('observation'):
             return False
         # approach and grasp may succeed at a later attempt: marker detected a moment after the motion,
         # wall moved (the grasp step makes a new approach and ends with success false)
@@ -100,8 +114,8 @@ class MissionCoordinator(BlockedPassageNavigator):
         for command in ('attach', 'lift', 'place', 'lower', 'release'):
             if not self.grasp_step(command):
                 return False
-        # arm back above the front of the base before the base moves again
-        return self.move_arm(self.param('observation'))
+        # arm to the travel pose before the base moves again
+        return self.move_arm('travel')
 
 
 def run(coordinator):
@@ -124,7 +138,7 @@ def run(coordinator):
         coordinator.error('Mission failed: navigation')
         return
     coordinator.warn('Path to the goal blocked: Nav2 started a recovery, goal canceled')
-    obstacle = coordinator.find_obstacle()
+    obstacle = coordinator.check_obstacle()
     if obstacle is None:
         coordinator.error('Mission failed: no obstacle outside the map in the global costmap')
         return
