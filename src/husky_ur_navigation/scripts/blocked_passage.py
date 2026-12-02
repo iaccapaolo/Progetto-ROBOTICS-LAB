@@ -18,8 +18,8 @@ from rclpy.qos import DurabilityPolicy, QoSProfile
 
 class BlockedPassageNavigator(BasicNavigator):
 
-    def __init__(self):
-        super().__init__('blocked_passage_navigator')
+    def __init__(self, node_name='blocked_passage_navigator'):
+        super().__init__(node_name)
         # Final goal in the map frame
         self.declare_parameter('goal_x', 6.0)
         self.declare_parameter('goal_y', 0.0)
@@ -86,28 +86,35 @@ class BlockedPassageNavigator(BasicNavigator):
             time.sleep(0.5)
         return None
 
+    def navigate(self, pose):
+        """Goes to pose with Nav2. Returns 'reached', 'failed' or 'blocked' (at the first recovery the goal is
+        canceled, which stops the base), and the last position of the base in the map frame."""
+        self.goToPose(pose)
+        base = None
+        while not self.isTaskComplete():
+            feedback = self.getFeedback()
+            if feedback:
+                base = (feedback.current_pose.pose.position.x, feedback.current_pose.pose.position.y)
+                # The planner or the controller failed and Nav2 started a recovery: path blocked
+                if feedback.number_of_recoveries > 0:
+                    self.cancelTask()
+                    return 'blocked', base
+        if self.getResult() == TaskResult.SUCCEEDED:
+            return 'reached', base
+        return 'failed', base
+        
 
 def run(navigator):
     # Wait for navigation to fully activate (as in reach_goal.py: AMCL already has its initial pose)
     navigator.waitUntilNav2Active(localizer='smoother_server')
 
-    navigator.goToPose(navigator.make_pose(
+    outcome, base = navigator.navigate(navigator.make_pose(
         navigator.param('goal_x'), navigator.param('goal_y'), navigator.param('goal_yaw')))
-
-    while not navigator.isTaskComplete():
-        feedback = navigator.getFeedback()
-        # The planner or the controller failed and Nav2 started a recovery: path blocked
-        if feedback and feedback.number_of_recoveries > 0:
-            # Last position of the base in the map frame, from the Nav2 feedback
-            base = (feedback.current_pose.pose.position.x, feedback.current_pose.pose.position.y)
-            navigator.cancelTask()
-            break
-    else:
-        # Loop ended without break: the task is complete without recoveries
-        if navigator.getResult() == TaskResult.SUCCEEDED:
-            navigator.info('Goal reached')
-        else:
-            navigator.error('Goal failed')
+    if outcome == 'reached':
+        navigator.info('Goal reached')
+        return
+    if outcome == 'failed':
+        navigator.error('Goal failed')
         return
 
     navigator.warn('Path to the goal blocked: Nav2 started a recovery, goal canceled')

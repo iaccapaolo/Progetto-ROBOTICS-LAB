@@ -1,0 +1,11 @@
+# Goal: pose of the grasp point in arm_base_link, reached along a Cartesian straight line
+geometry_msgs/Pose pose
+---
+# Result
+bool success
+string message           # why the goal was rejected or failed
+float64 final_error      # m, position error of the grasp point at the end of the motion
+---
+# Feedback
+float64 elapsed          # s, time since the start of the motion
+float64 position_error   # m, current position error of the grasp point

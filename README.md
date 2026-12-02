@@ -18,7 +18,13 @@ chmod +x start.sh connect.sh docker_scripts/*.sh
 ./start.sh
 ```
 
-`start.sh` builds the Docker image the first time, starts the container with the repository's `src/` folder mounted as the ROS 2 workspace, builds the workspace and opens a shell with the environment already sourced. In that shell:
+`start.sh` builds the Docker image the first time, starts the container with the repository's `src/` folder mounted as the ROS 2 workspace, builds the workspace and opens a shell with the environment already sourced. In that shell, the whole mission in one launch (simulation, arm control, vision, navigation, alignment and mission coordinator):
+
+```bash
+ros2 launch husky_ur_navigation mission.launch.py
+```
+
+The robot drives towards the second room, finds the door closed by the wall, aligns in front of it, removes it with the arm and reaches the goal; the coordinator prints each step and ends with `Mission completed in ... s`, then the launch closes (see [Mission](#mission)). To start only the simulation with the arm, for the steps by hand:
 
 ```bash
 ros2 launch husky_ur_control husky_ur_kdl.launch.py
@@ -47,10 +53,10 @@ The arm must stay in its pose while the base moves.
 The arm stays in its home pose, with the grasp point at `[0.492, 0.133, 0.468]` in the `arm_base_link` frame (x forward, z up), until it receives a goal: the launch terminal prints `No initial motion: holding the home pose`. Before a grasp, the arm is sent to the observation pose, 40 cm above the wall, where the wrist camera sees the ArUco marker on top of it:
 
 ```bash
-ros2 topic pub --once /arm/goal_pose geometry_msgs/msg/Pose "{position: {x: 0.55, y: 0.0, z: 0.40}, orientation: {x: 0.0, y: 1.0, z: 0.0, w: 0.0}}"
+ros2 action send_goal --feedback /arm/move_arm husky_ur_interfaces/action/MoveArm "{pose: {position: {x: 0.62, y: 0.0, z: 0.40}, orientation: {x: 0.0, y: 1.0, z: 0.0, w: 0.0}}}"
 ```
 
-Every motion lasts 4 s; the launch terminal prints `Motion started` at the start and `Motion completed` at the end, with the mean, maximum and final position and orientation errors. With `initial_motion: true` in `src/husky_ur_control/config/kdl_param.yaml` the arm goes to the observation pose by itself 2 s after the start (the point `end_position_x/y/z`), as in the course node.
+Every motion lasts 2 s; the action prints the position error as feedback and the final error as result, and the launch terminal prints `Motion started` at the start and `Motion completed` at the end, with the mean, maximum and final position and orientation errors. The same goal can be published without feedback on the topic `/arm/goal_pose` (`geometry_msgs/msg/Pose`). With `initial_motion: true` in `src/husky_ur_control/config/kdl_param.yaml` the arm goes to the observation pose by itself 2 s after the start (the point `end_position_x/y/z`), as in the course node.
 
 In the `wall` world the arm then grasps the wall found by the camera and moves it: see [Grasping the wall](#grasping-the-wall). In the arena the base first has to reach the wall: see [Navigation of the base](#navigation-of-the-base).
 
@@ -60,7 +66,7 @@ A mobile manipulator (Clearpath Husky with a Universal Robots UR5e arm) must rea
 
 The mobile base and the arm are treated as two cooperating robots, with separate controllers, sensors and topics, and they depend on each other to complete the mission. Since they form a single model in Gazebo, they share one `controller_manager`, loaded by the `ign_ros2_control` plugin: base topics are under `/platform/...`, arm controllers are named `arm_*`.
 
-**Status:** Phase 0 (environment), phase 1 (robot model: Husky base, UR5e arm, sensors), phase 2 (arm alone), phase 3 (arm vision) and phase 4 (base navigation) completed. The arm is torque controlled by the course node `ros2_kdl_node`, adapted to the UR5e: it moves the grasp point to goal poses received on a topic, position and orientation, along Cartesian straight lines with closed-loop inverse kinematics and KDL inverse dynamics, and grasps a wall with a Gazebo detachable joint, with the wall added to the dynamic model while it is held. The pose of the wall comes from an ArUco marker on its top, detected by `aruco_ros` in the wrist camera images; a grasp node turns it into the goals of the grasp sequence and checks with TF that the gripper is on the plate before attaching. The base navigates on a map of the arena built with `slam_toolbox`, with AMCL and Nav2 configured from the course package `ros2_fra2mo`; when the wall closes the door, a node detects the blocked passage from the Nav2 recoveries and the costmap and stops the base, and a lidar node fits a line to the face of the wall and brings the base in front of it, facing it, at the grasp distance. The steps are still started by hand: the mission coordinator is phase 5.
+**Status:** Phase 0 (environment), phase 1 (robot model: Husky base, UR5e arm, sensors), phase 2 (arm alone), phase 3 (arm vision), phase 4 (base navigation) and phase 5 (integration) completed; the success criteria of phase 5 are defined, their measurement over repeated missions is still to be run. The arm is torque controlled by the course node `ros2_kdl_node`, adapted to the UR5e: it moves the grasp point to goal poses received as action goals, position and orientation, along Cartesian straight lines with closed-loop inverse kinematics and KDL inverse dynamics, and grasps a wall with a Gazebo detachable joint, with the wall added to the dynamic model while it is held. The pose of the wall comes from an ArUco marker on its top, detected by `aruco_ros` in the wrist camera images; a grasp node turns it into the goals of the grasp sequence and checks with TF that the gripper is on the plate before attaching. The base navigates on a map of the arena built with `slam_toolbox`, with AMCL and Nav2 configured from the course package `ros2_fra2mo`; when the wall closes the door, a node detects the blocked passage from the Nav2 recoveries and the costmap and stops the base, and a lidar node fits a line to the face of the wall and brings the base in front of it, facing it, at the grasp distance. Each step is a ROS 2 action (arm motion, base alignment, grasp step), with feedback and result, and a mission coordinator runs them in sequence, with a timeout for each step, from a single launch file.
 
 ## Repository structure
 
@@ -86,22 +92,26 @@ Progetto-ROBOTICS-LAB/
     │   ├── launch/husky_ur_kdl.launch.py # whole simulation: robot launch, ros2_kdl_node, aruco_ros, grasp node; wall payload read from the wall model
     │   ├── include/                      # KDL classes of the course package (kdl_robot.h, kdl_control.h, kdl_planner.h, utils.h)
     │   └── src/
-    │       ├── ros2_kdl_node.cpp         # course node adapted to the UR5e: pose goals, CLIK with orientation, inverse dynamics, payload
-    │       ├── aruco_grasp_node.cpp      # grasp sequence from the marker pose, with checks before descent and attach
+    │       ├── ros2_kdl_node.cpp         # course node adapted to the UR5e: pose goals (action MoveArm), CLIK with orientation, inverse dynamics, payload
+    │       ├── aruco_grasp_node.cpp      # grasp steps from the marker pose (action GraspStep), with checks before descent and attach
     │       ├── kdl_robot.cpp             # from the course package, chain between named links, payload at the tip
     │       ├── kdl_control.cpp           # from the course package, unchanged
     │       └── kdl_planner.cpp           # from the course package, unchanged
+    ├── husky_ur_interfaces/     # actions of the mission steps (structure of the course package ros2_package_interfaces)
+    │   └── action/                       # MoveArm, AlignBase, GraspStep
     └── husky_ur_navigation/     # map and navigation of the base (structure of the course package ros2_fra2mo)
         ├── config/slam.yaml              # slam_toolbox parameters (course file adapted to the Husky)
         ├── config/navigation.yaml        # AMCL and Nav2 parameters (course file adapted to the Husky)
         ├── launch/husky_slam.launch.py   # SLAM of the arena, without the wall (from fra2mo_slam.launch.py)
         ├── launch/husky_navigation.launch.py # map server, AMCL, Nav2, command relay, RViz (from fra2mo_navigation.launch.py)
+        ├── launch/mission.launch.py      # whole mission: simulation, navigation, alignment, coordinator
         ├── maps/arena.pgm, arena.yaml    # map of the arena built with SLAM
         ├── rviz/                         # RViz views of the course package
         ├── scripts/
         │   ├── cmd_vel_relay.py          # Nav2 commands (/cmd_vel) to the base controller
-        │   └── blocked_passage.py        # goal with detection of a blocked passage (from reach_goal.py)
-        └── src/laser_align_node.cpp      # base in front of the wall, facing it, from the line fitted to the scan
+        │   ├── blocked_passage.py        # goal with detection of a blocked passage (from reach_goal.py)
+        │   └── mission_coordinator.py    # the mission, step after step, through the actions
+        └── src/laser_align_node.cpp      # base in front of the wall, facing it, from the line fitted to the scan (action AlignBase)
 ```
 
 ## Requirements
@@ -196,7 +206,7 @@ The arm results below are in the `wall` world (`world:=wall`), measured in phase
 - From the observation pose `aruco_ros` detects the marker: `/aruco_single/pose`, in `arm_base_link`, gives about `[0.558, 0.001, -0.003]` with yaw 0.353 rad. Against the true pose from Gazebo (the base moves back 7.7 mm when it lands after the spawn) the errors are 0.6, 0.2 and 1.5 mm and 0.2° in yaw. `rqt_image_view /aruco_single/result` shows the marker with its axes.
 - At start `/arm/gripper/state` reports `detached` and `ign model -m wall -p` gives the wall at `[0.80, 0, 0.175]` with yaw 0.35 rad, unmoved.
 - The grasp sequence of [Grasping the wall](#grasping-the-wall) picks the wall, turns it to 90° in the air and puts it down upright in the deposit area. With the goals written by hand (phase 2d) the tracking error stayed below 0.24 mm while carrying the wall and the orientation error below 3·10⁻³ rad, and the wall was put down at `[0.593, 0.558, 0.175]` (world frame), about 1 cm from the expected point because the gripper took it 7.7 mm off centre; with the marker the gripper is placed on the centre of the plate.
-- An `attach` command sent with the gripper away from the plate is rejected (`Attach rejected: ...`), and if the wall is moved after `approach`, `grasp` starts a new approach on the new pose instead of descending.
+- An `attach` step sent with the gripper away from the plate fails (`ABORTED`, `gripper off the plate ...`; until phase 4 `Attach rejected: ...`), and if the wall is moved after `approach`, `grasp` starts a new approach on the new pose instead of descending and ends with `the wall moved: new approach done, send 'grasp' again`.
 - `/arm/camera/image` is published at about 15 Hz with frame `arm_camera_optical_frame`, and the view follows the wrist. In the home pose the camera looks down:
 
   ```bash
@@ -216,7 +226,9 @@ The arm results below are in the `wall` world (`world:=wall`), measured in phase
 | `/arm/gripper/state` | `std_msgs/msg/String` | `attached` or `detached`, from Gazebo; read by `ros2_kdl_node` to update the payload |
 | `/aruco_single/pose` | `geometry_msgs/msg/PoseStamped` | pose of the marker in `arm_base_link`, from `aruco_ros` |
 | `/aruco_single/result` | `sensor_msgs/msg/Image` | camera image with the detected marker drawn |
-| `/arm/vision_command` | `std_msgs/msg/String` | commands of the grasp sequence for `aruco_grasp_node` |
+| `/arm/move_arm` | `husky_ur_interfaces/action/MoveArm` | action of `ros2_kdl_node`: goal pose of the grasp point, feedback with the error, result with the final error |
+| `/arm/grasp_step` | `husky_ur_interfaces/action/GraspStep` | action of `aruco_grasp_node`: one step of the grasp sequence (`approach` … `release`) |
+| `/platform/align_base` | `husky_ur_interfaces/action/AlignBase` | action of `laser_align_node`: base in front of the wall at the given distance |
 | `/platform/scan` | `sensor_msgs/msg/LaserScan` | front 2D lidar, 180° field of view |
 | `/arm/camera/image` | `sensor_msgs/msg/Image` | wrist camera, colour image |
 | `/arm/camera/depth_image` | `sensor_msgs/msg/Image` | wrist camera, depth image |
@@ -226,22 +238,22 @@ The arm results below are in the `wall` world (`world:=wall`), measured in phase
 | `/cmd_vel` | `geometry_msgs/msg/Twist` | velocity command of Nav2, relayed to `/platform/cmd_vel_unstamped` |
 | `/plan` | `nav_msgs/msg/Path` | global path of the Nav2 planner |
 | `/global_costmap/costmap` | `nav_msgs/msg/OccupancyGrid` | global costmap: map, obstacles seen by the lidar, inflation |
-| `/navigate_to_pose` | `nav2_msgs/action/NavigateToPose` | navigation goal (action), used by RViz and `blocked_passage.py` |
+| `/navigate_to_pose` | `nav2_msgs/action/NavigateToPose` | navigation goal (action), used by RViz, `blocked_passage.py` and the coordinator |
 | `/tf` | `tf2_msgs/msg/TFMessage` | includes `odom → base_link` from the wheel controller and `map → odom` from SLAM or AMCL |
 | `/clock` | `rosgraph_msgs/msg/Clock` | simulated time from Gazebo |
 
 ### Grasping the wall
 
-With the arm at the observation pose (goal above, or the first motion with `initial_motion: true`), send the commands of the grasp sequence to `aruco_grasp_node`, one at a time: wait for `Motion completed` in the launch terminal before the next one (for `attach`, wait for `Object attached`).
+With the arm at the observation pose (goal above, or the first motion with `initial_motion: true`), send the steps of the grasp sequence to `aruco_grasp_node` as goals of the action `/arm/grasp_step`, one at a time: each command returns when its step is over, with `SUCCEEDED` or with the reason of the failure.
 
 ```bash
-ros2 topic pub --once /arm/vision_command std_msgs/msg/String "{data: approach}"   # 30 cm above the marker, aligned
-ros2 topic pub --once /arm/vision_command std_msgs/msg/String "{data: grasp}"      # check the marker again, then down on the plate
-ros2 topic pub --once /arm/vision_command std_msgs/msg/String "{data: attach}"     # only if the gripper is on the plate
-ros2 topic pub --once /arm/vision_command std_msgs/msg/String "{data: lift}"
-ros2 topic pub --once /arm/vision_command std_msgs/msg/String "{data: place}"      # deposit point, wall turned to 90 degrees
-ros2 topic pub --once /arm/vision_command std_msgs/msg/String "{data: lower}"
-ros2 topic pub --once /arm/vision_command std_msgs/msg/String "{data: release}"    # detach, then the arm moves up
+ros2 action send_goal --feedback /arm/grasp_step husky_ur_interfaces/action/GraspStep "{command: approach}"  # 30 cm above the marker, aligned
+ros2 action send_goal --feedback /arm/grasp_step husky_ur_interfaces/action/GraspStep "{command: grasp}"     # check the marker again, then down on the plate
+ros2 action send_goal /arm/grasp_step husky_ur_interfaces/action/GraspStep "{command: attach}"               # only if the gripper is on the plate
+ros2 action send_goal --feedback /arm/grasp_step husky_ur_interfaces/action/GraspStep "{command: lift}"
+ros2 action send_goal --feedback /arm/grasp_step husky_ur_interfaces/action/GraspStep "{command: place}"     # deposit point, wall turned to 90 degrees
+ros2 action send_goal --feedback /arm/grasp_step husky_ur_interfaces/action/GraspStep "{command: lower}"
+ros2 action send_goal --feedback /arm/grasp_step husky_ur_interfaces/action/GraspStep "{command: release}"   # detach, then the arm moves up
 ```
 
 Check the wall with `ign model -m wall -p`. The deposit point and the yaw of the wall there are parameters of `aruco_grasp_node` in `kdl_param.yaml`.
@@ -308,11 +320,13 @@ ros2 action send_goal /navigate_to_pose nav2_msgs/action/NavigateToPose "{pose: 
 With the navigation running, the goal in the second room is sent by a node that detects the blocked passage and stops the base; then the lidar node brings the base in front of the wall:
 
 ```bash
+ros2 run husky_ur_navigation laser_align_node --ros-args -p use_sim_time:=true
+# in another terminal
 ros2 run husky_ur_navigation blocked_passage.py --ros-args -p use_sim_time:=true -p goal_x:=6.0 -p goal_y:=0.0
 # after "passage blocked, run the laser alignment"
-ros2 run husky_ur_navigation laser_align_node --ros-args -p use_sim_time:=true
+ros2 action send_goal --feedback /platform/align_base husky_ur_interfaces/action/AlignBase "{target_distance: 0.75}"
 # after "Base aligned": observation pose
-ros2 topic pub --once /arm/goal_pose geometry_msgs/msg/Pose "{position: {x: 0.55, y: 0.0, z: 0.40}, orientation: {x: 0.0, y: 1.0, z: 0.0, w: 0.0}}"
+ros2 action send_goal /arm/move_arm husky_ur_interfaces/action/MoveArm "{pose: {position: {x: 0.62, y: 0.0, z: 0.40}, orientation: {x: 0.0, y: 1.0, z: 0.0, w: 0.0}}}"
 ```
 
 Then the arm removes the wall with the commands of [Grasping the wall](#grasping-the-wall). Without the wall (`ign service -s /world/arena/remove --reqtype ignition.msgs.Entity --reptype ignition.msgs.Boolean --timeout 3000 --req 'name: "wall" type: MODEL'`), `blocked_passage.py` reaches the goal and prints `Goal reached`.
@@ -322,8 +336,36 @@ Then the arm removes the wall with the commands of [Grasping the wall](#grasping
 - **Map:** 184 × 96 cells of 5 cm, origin `[-0.83, -2.05]`: both rooms, the outer walls and the divider with the door open, without double walls. The whole map is turned by about 5° with respect to the axes of the Gazebo world: the map frame is anchored to the odometry at the start, so map coordinates differ from world coordinates by that rotation. In the map frame the robot starts at `(0, 0)` with a yaw of about 0.087 rad (5°), the initial pose given to AMCL: with yaw 0 the scan was turned by 5° with respect to the map, the far walls appeared about 17 cm off their mapped position and were taken for obstacles.
 - **Navigation:** the scan lies on the walls of the map and the particles of AMCL gather around the robot; goals in the first room are reached, with slow rotations.
 - **Blocked passage:** heading to the second room, the base sees the wall in the door, Nav2 fails to plan and starts a recovery; the node cancels the goal, which stops the base, and prints `Path to the goal blocked`, then `Obstacle at (x, y) in the map frame, d m from the base: passage blocked, run the laser alignment`, with the obstacle in the door.
-- **Alignment:** the base moves along an arc to the point 0.75 m in front of the centre of the wall face, then turns on the spot until it faces the wall; the node prints `Base aligned: wall face at 0.75 m, yaw error ..., position error ...` and exits. In a test started 2.8 m away from the wall the base reached the point within 8 cm, following the wall in every scan.
-- **Grasp:** from the observation pose at 40 cm the camera sees the marker, and the grasp sequence removes the wall.
+- **Alignment:** the base moves along an arc to the point 0.75 m in front of the centre of the wall face, turns on the spot until it faces the wall, then moves straight to correct the distance; the node prints `Base aligned: wall face at 0.75x m, yaw error ..., position error ...` and the action ends with `SUCCEEDED`. In a phase 4 test started 2.8 m away from the wall the base reached the point within 8 cm, following the wall in every scan; with the straight correction of phase 5 the face is within 2 cm of 0.75 m.
+- **Grasp:** from the observation pose `(0.62, 0, 0.40)` the camera sees the marker in the middle of the image, and the grasp sequence removes the wall.
+
+### Mission
+
+```bash
+ros2 launch husky_ur_navigation mission.launch.py
+```
+
+The launch starts the simulation with the arm (`husky_ur_kdl.launch.py`), and after `nav_delay` seconds, when the robot is in the running simulation, the navigation (`husky_navigation.launch.py`), `laser_align_node` and `mission_coordinator.py`. The coordinator waits for Nav2 and for the three action servers, then:
+
+1. sends the goal in the second room with Nav2; at the first recovery it cancels the goal and checks the obstacle in the costmap, as `blocked_passage.py`;
+2. aligns the base in front of the wall (`AlignBase`, 0.75 m);
+3. moves the arm to the observation pose (`MoveArm`);
+4. runs the grasp steps (`GraspStep`): `approach` and `grasp` up to 3 times (marker not yet detected, wall moved), then `attach`, `lift`, `place`, `lower`, `release`; the arm goes back to the observation pose;
+5. clears the costmaps, where the wall is still marked, and sends the goal again.
+
+Every step has a timeout (60 s for the alignment, 30 s for an arm motion or a grasp step); the mission stops at the first failure and prints `Mission failed: <step>`.
+
+| Argument | Default | Description |
+| --- | --- | --- |
+| `world` | `arena` | world of the simulation |
+| `rviz` | `true` | start RViz with the navigation view |
+| `mission` | `true` | start the coordinator; `false` starts all the other nodes, for the steps by hand |
+| `nav_delay` | `15.0` | seconds between the simulation and the navigation |
+| `goal_x`, `goal_y`, `goal_yaw` | `6.0`, `0.0`, `0.0` | final goal in the map frame (m, rad; write `6.0`, not `6`) |
+
+**Result:** in the arena the mission is completed: the base stops about 3 m from the door, aligns in about 12 s, the arm moves the wall to the side and the base reaches the goal in the second room.
+
+**Success criteria** (to be measured over repeated missions, see [Roadmap](#roadmap)): mission completed in at least 9 runs out of 10; after the alignment, wall face within 2 cm of 0.75 m and yaw within 0.02 rad; grasp at the first attempt in at least 9 runs out of 10; mean and maximum mission time.
 
 ### Design notes
 
@@ -333,15 +375,15 @@ Then the arm removes the wall with the commands of [Grasping the wall](#grasping
 - **Arm interfaces:** the `ros2_control` block of the arm is written in this package instead of being generated by the UR macro, whose Ignition version only declares position and velocity command interfaces. Each joint declares only the `effort` command interface. With `ign_ros2_control` on Humble, an `effort` command interface puts the joint in effort mode as soon as it is spawned, with zero torque; declaring it together with `position` (as tried in phase 1b) also prevents the joint from following position commands.
 - **Arm control node:** the arm is controlled by `ros2_kdl_node` of the course package `ros2_kdl_package`, with its `effort` mode completed and adapted to the UR5e (the changes are listed in [Credits](#credits)). It uses the `KDLRobot`, `KDLController` and `KDLPlanner` classes of the same package on the chain `arm_base_link → arm_grasp_point`, reads the arm joints by name from `/platform/joint_states` (which also contains the wheels, in any order) and runs one control step for every joint state message, instead of the 100 ms timer of the original, which is too slow for torque control.
 - **Inverse dynamics:** `KDLController::idCntr` computes `τ = M(q̈d + Kd·ė + Kp·e) + C + g`, sent to a `JointGroupEffortController`. With `Kp_joint = 100` and `Kd_joint = 20` the error follows `ë + 20ė + 100e = 0`: natural frequency 10 rad/s, critical damping. The controller manager runs at 500 Hz, the joint state rate, so that the torque loop is fast enough.
-- **Cartesian trajectory:** a straight line from the current grasp point position to the goal, planned with `KDLPlanner::linear_traj_trapezoidal` (trapezoidal velocity profile, 4 s total, 1 s acceleration). The orientation goes from the current to the goal one by a rotation about a fixed axis (axis-angle interpolation), `R_d(t) = R_i·Rot(r, s(t)·θ)`, with the same time law `s(t)` as the position, so that both start and stop together; the desired angular velocity is `ω_d = ṡ·θ·R_i·r`. The pose is converted into joint references by the closed-loop inverse kinematics of the velocity mode of the node, `q̇d = J⁺(q)·(ṗd + Kp·e_p; ω_d + Ko·e_o)` with `Kp = Ko = 10 s⁻¹`, computed on the measured configuration; `qd` is the integral of `q̇d` and `q̈d` its finite difference, and `idCntr` tracks `qd`, `q̇d`, `q̈d`. The time step is `traj_duration / trajectory_len` = 4 s / 2000 = 2 ms, one step per joint state message at 500 Hz.
+- **Cartesian trajectory:** a straight line from the current grasp point position to the goal, planned with `KDLPlanner::linear_traj_trapezoidal` (trapezoidal velocity profile, 2 s total, 0.5 s acceleration; 4 s and 1 s until phase 5, halved to speed up the mission: on the longest motion, about 0.6 m with the wall, 0.4 m/s and 0.8 m/s² at most). The orientation goes from the current to the goal one by a rotation about a fixed axis (axis-angle interpolation), `R_d(t) = R_i·Rot(r, s(t)·θ)`, with the same time law `s(t)` as the position, so that both start and stop together; the desired angular velocity is `ω_d = ṡ·θ·R_i·r`. The pose is converted into joint references by the closed-loop inverse kinematics of the velocity mode of the node, `q̇d = J⁺(q)·(ṗd + Kp·e_p; ω_d + Ko·e_o)` with `Kp = Ko = 10 s⁻¹`, computed on the measured configuration; `qd` is the integral of `q̇d` and `q̈d` its finite difference, and `idCntr` tracks `qd`, `q̇d`, `q̈d`. The time step is `traj_duration / trajectory_len` = 2 s / 1000 = 2 ms, one step per joint state message at 500 Hz: the two parameters must change together, otherwise the integration step no longer matches the real time between two messages.
 - **Start delay:** the robot is spawned 0.3 m above the ground and falls about 17 cm when the simulation starts. A trajectory started at the same time is disturbed by the impact (errors of 30–50 mm in the tests), so the node holds the initial configuration for `start_delay = 2 s` before starting it.
 - **Home pose:** `[0, -1.57, 1.57, -1.57, -1.57, 1.57]`, the spawn pose (`initial_value` in the `ros2_control` block); the node starts its joint references from the measured configuration, so the arm is held there without a jerk. Since phase 4 the parameter `initial_motion: false` skips the first motion of the course node: the node sets the time of the first trajectory to its end, so after `start_delay` it holds the home pose until a goal arrives, and the arm stays folded on the base while it navigates. The spawn pose of phase 2b, with the arm stretched upwards, is a singular configuration (smallest singular value of the Jacobian equal to 0), where the pseudoinverse cannot be used. The pose of phase 2c had the elbow bent and the camera looking forward; from phase 2d the wrist is turned so that the gripper and the camera look down, towards the grasp plate on top of the wall (smallest singular value 0.22).
-- **Goals:** new goals arrive on `/arm/goal_pose` (`geometry_msgs/msg/Pose`, grasp point in `arm_base_link`). A goal is rejected while the arm is moving, with a trajectory type other than `linear`, or farther than `max_reach = 0.80 m` from the arm base: the reach of the UR5e, 0.85 m, is the stretched-arm singularity, and a point out of reach drives the references into it.
+- **Goals:** new goals arrive as goals of the action `/arm/move_arm` or on the topic `/arm/goal_pose` (`geometry_msgs/msg/Pose`, grasp point in `arm_base_link`); both go through the same checks (`check_goal`) and start the same motion (`start_motion`). A goal is rejected while the arm is moving, with a trajectory type other than `linear`, or farther than `max_reach = 0.80 m` from the arm base: the reach of the UR5e, 0.85 m, is the stretched-arm singularity, and a point out of reach drives the references into it.
 - **Wall:** a box of 0.10 × 0.40 × 0.35 m and 1 kg, with a thin white grasp plate on top (visual only) carrying the ArUco marker that shows where, and how rotated, the gripper must touch it. It is the model `models/wall/` (`model.sdf`, `model.config`, texture), structured like the course model `arucotag`; the worlds include it with `<include><uri>model://wall</uri>`, giving its name and pose, and the robot launch adds `models/` to the Gazebo resource path. The name stays `wall`, the model looked for by the `DetachableJoint`, and its mass and inertia are read from `model.sdf` by the arm launch, for any world.
 - **Worlds:** `worlds/wall.sdf` is the empty world of Gazebo Fortress with the wall 0.8 m ahead of the robot and turned by 20°, used for the arm alone. `worlds/arena.sdf` has the same systems and two rooms, walls 0.5 m high and 0.1 m thick: room A from x = −1 to 3.5 m, with the robot at the origin, and room B from 3.5 to 8 m, y from −2 to 2 m; the divider at x = 3.5 m has a door 1.4 m wide, closed by the wall turned by 20°. The Husky is 0.67 m wide: the gaps left beside the wall, about 0.5 m, are too narrow for it, while the open door leaves about 35 cm on each side. The walls are taller than the scan plane of the lidar (0.22 m).
-- **Marker:** the texture of the course model `arucotag` (marker 201 of the original ArUco dictionary), on an 8 cm plane above the plate. The texture has no white margin, so it lies on a white plate 10 cm wide, against which its black border stands out. `marker_size` is the side of the black square, 0.08 m: with a wrong size every estimated distance is scaled by the same factor. The observation pose was 30 cm above the wall (at 15 cm the marker does not fit in the image); since phase 4 it is 40 cm, so that the marker stays in the image (about ±29 × ±22 cm on the wall) also when the laser alignment leaves the base up to 15 cm off its ideal pose, which at 30 cm puts the marker at the edge of the image. The marker is still about 90 pixels wide.
+- **Marker:** the texture of the course model `arucotag` (marker 201 of the original ArUco dictionary), on an 8 cm plane above the plate. The texture has no white margin, so it lies on a white plate 10 cm wide, against which its black border stands out. `marker_size` is the side of the black square, 0.08 m: with a wrong size every estimated distance is scaled by the same factor. The observation pose was 30 cm above the wall (at 15 cm the marker does not fit in the image); since phase 4 it is 40 cm, so that the marker stays in the image (about ±29 × ±22 cm on the wall) also when the laser alignment leaves the base up to 15 cm off its ideal pose, which at 30 cm puts the marker at the edge of the image. The marker is still about 90 pixels wide. In phase 5 the observation pose moved from x = 0.55 to 0.62 m: the camera is 7 cm behind the grasp point, so with the grasp point above the marker the marker was 7 cm ahead of the image centre, and in the first mission, with the base 10–15 cm farther than nominal, it was cut at the image edge. With the straight correction of the alignment (2 cm) and the grasp point 7 cm beyond the marker, the marker is in the middle of the image.
 - **Detection:** `aruco_ros single` with the parameters of its `single.launch.py` (used in the course package `ros2_vision`), adapted to the wrist camera frame and topics, with `use_sim_time`. With `reference_frame: arm_base_link` the node looks up in TF the camera pose at the image time and publishes the marker pose directly in the frame of the arm goals.
-- **Grasp node:** `aruco_grasp_node` keeps the latest marker pose and, on the commands of `/arm/vision_command`, sends goals to `ros2_kdl_node`. `approach` freezes the marker pose (close to the plate the marker is no longer visible) and keeps only its yaw, since the top of the wall is horizontal: the gripper goal is `Rz(ψ)·Ry(π)`. Before descending, `grasp` compares a new detection with the frozen one and approaches again if the wall moved by more than 1 cm or 3°. `attach` is sent only if the gripper, measured through TF, has reached the grasp pose and is within 1 cm of the marker centre, 5 mm of its height and 3° of its yaw: the Gazebo joint attaches at any distance, so these checks stand in for the physics of a magnet. `lift`, `place` and `lower` require the wall to be attached; after `release` the arm moves up when the joint reports `detached`.
+- **Grasp node:** `aruco_grasp_node` keeps the latest marker pose and, for each goal of the action `/arm/grasp_step`, sends goals to the action `/arm/move_arm` of `ros2_kdl_node` (until phase 4, commands on the topic `/arm/vision_command` and goals on `/arm/goal_pose`). `approach` freezes the marker pose (close to the plate the marker is no longer visible) and keeps only its yaw, since the top of the wall is horizontal: the gripper goal is `Rz(ψ)·Ry(π)`. Before descending, `grasp` compares a new detection with the frozen one and approaches again if the wall moved by more than 1 cm or 3°. `attach` is sent only if the gripper, measured through TF, has reached the grasp pose and is within 1 cm of the marker centre, 5 mm of its height and 3° of its yaw: the Gazebo joint attaches at any distance, so these checks stand in for the physics of a magnet. `lift`, `place` and `lower` require the wall to be attached; after `release` the arm moves up when the joint reports `detached`. A check that fails ends the step with its reason (`gripper off the plate (xy … mm …)`, `the arm is not at the approach pose`, …).
 - **Gripper:** a plate of 2 cm on `arm_tool0` (`gripper.urdf.xacro`), with the frame `arm_grasp_point` at the centre of its outer face, the tip of the KDL chain. The grasp is magnetic, as in the MBZIRC 2020 papers: the Gazebo `DetachableJoint` system creates a fixed joint between the arm and the wall on `/arm/gripper/attach` and removes it on `/arm/gripper/detach`. In Gazebo the fixed links after the last arm joint are merged into `arm_wrist_3_link`, so that is the parent link of the joint. The system attaches the wall as soon as the robot is spawned, so the robot launch detaches it while the simulation is still paused.
 - **Payload:** while the wall is held, the computed torque model must include it: with the wall missing from the model the wrist inertia is underestimated about 70 times and the arm oscillates slowly, with errors of about 10 mm. `KDLRobot::setPayload` adds the inertia of the wall to the last segment of the chain (the KDL dynamics solvers keep a reference to the chain, so they use it from the next step). `ros2_kdl_node` calls it when `/arm/gripper/state` reports `attached`, and removes the payload on `detached`. Mass, centre of mass (18 cm from the grasp point) and inertia are read by the launch file from the wall model `models/wall/model.sdf` (from `worlds/wall.sdf` before phase 4), so they are written in one place only; the inertia is diagonal because the gripper is aligned with the wall before the grasp.
 - **Start without falling:** with zero torque between the spawn and the controller activation the arm would fall. Gazebo starts paused: the spawners load the controllers and wait for the first simulation step to activate them (`--switch-timeout`), `ros2_kdl_node` is ready and waiting for the first joint states, and the robot launch file starts the simulation 5 s after the spawn through the world control service. From the first step the arm receives the gravity compensation torques.
@@ -356,14 +398,20 @@ Then the arm removes the wall with the commands of [Grasping the wall](#grasping
 - **Localization:** AMCL (particle filter) on the saved map, with the course parameters: differential motion model (the skid steer is treated as a differential robot, as in the wheel controller), likelihood field laser model, initial pose `(0, 0, 0.087)`: the map is turned by about 5° with respect to the world, and the robot starts with that yaw in the map frame (with yaw 0, the scan does not match the map until the robot moves and AMCL updates, and the walls appear as obstacles). It publishes `map → odom`, which corrects the drift of the wheel odometry.
 - **Nav2:** the course `navigation.yaml` (NavFn planner, Regulated Pure Pursuit controller, velocity smoother), adapted to the Husky: the rectangular footprint of the base (0.99 × 0.67 m) instead of the 0.11 m radius of the course robot, `inflation_radius` 0.55 m, which keeps the path in the middle of the door, a local costmap of 4 × 4 m, speed 0.3 m/s with a lookahead between 0.9 and 1.2 m, the velocity smoother limited to 0.6 m/s and 0.6 rad/s (the last limit before the wheels, also on the 1.8 rad/s rotations of the course controller), goal tolerance 0.25 m (the fine positioning is done by the laser alignment), and `odom_topic: /platform/odom` for the controller, which reads the measured velocity to limit its accelerations. `use_sim_time` is added to the behavior server, which did not have it.
 - **Command relay:** Nav2 publishes its velocity commands on `/cmd_vel`, while the base controller listens on `/platform/cmd_vel_unstamped`: `cmd_vel_relay.py` republishes them unchanged, since both are `geometry_msgs/Twist`.
-- **Blocked passage:** `blocked_passage.py` sends the goal with `nav2_simple_commander`, as the course script `reach_goal.py`. When the lidar sees the wall in the door, the global costmap marks it and the planner cannot find a path; Nav2 then starts a recovery, and the field `number_of_recoveries` of the action feedback becomes positive. The node then cancels the goal, which stops the base before the spin and backup behaviors, and checks that the recovery is due to an obstacle: it reads the global costmap (`getGlobalCostmap`) and keeps the lethal cells (cost 254) that are free in the static map, with a tolerance of 15 cm around the mapped walls, retrying for 5 s because the first recovery clears the costmap. Their centroid is the obstacle; the node prints it with its distance and exits, and the base, stopped while heading to the door, has the wall in front of it for the laser alignment. Without new cells the recovery is reported as an error, not as a blocked passage. A first version also sent the base 1.2 m in front of the wall with Nav2; it was removed because the laser alignment reaches the wall from about 3 m by itself. Limits: several unknown obstacles would be averaged.
+- **Blocked passage:** `blocked_passage.py` sends the goal with `nav2_simple_commander`, as the course script `reach_goal.py`. When the lidar sees the wall in the door, the global costmap marks it and the planner cannot find a path; Nav2 then starts a recovery, and the field `number_of_recoveries` of the action feedback becomes positive. The node then cancels the goal, which stops the base before the spin and backup behaviors, and checks that the recovery is due to an obstacle: it reads the global costmap (`getGlobalCostmap`) and keeps the lethal cells (cost 254) that are free in the static map, with a tolerance of 15 cm around the mapped walls, retrying for 5 s because the first recovery clears the costmap. Their centroid is the obstacle; the node prints it with its distance and exits, and the base, stopped while heading to the door, has the wall in front of it for the laser alignment. Without new cells the recovery is reported as an error, not as a blocked passage. A first version also sent the base 1.2 m in front of the wall with Nav2; it was removed because the laser alignment reaches the wall from about 3 m by itself. Limits: several unknown obstacles would be averaged. Since phase 5 the navigation is the method `navigate`, which returns `reached`, `failed` or `blocked`, so that the coordinator can use it twice, before and after the removal of the wall.
 - **Laser alignment:** `laser_align_node` (C++, with the structure of the publisher and subscriber nodes of the course package `ros2_package`) brings the base in front of the face of the wall, at 0.75 m from the base centre (wall centre at 0.80 m, as in the `wall` world), facing it, like the alignment of Basiri et al. (Fig. 9: go to the point, then turn to face the brick). At every scan (10 Hz), with the points in the base frame (pose of the lidar from TF):
-  - **wall segment:** the seed is the closest point in a cone of ±0.5 rad at the first scan, then the point closest to the wall centre of the previous scan (within 20 cm), so that the wall is followed while the base turns instead of jumping to the edges of the door; the segment grows on both sides until two consecutive points are more than 10 cm apart (jump-distance segmentation);
+  - **wall segment:** the seed is the closest point in a cone of ±0.5 rad until the wall is first seen, then the point closest to the expected wall centre (within 20 cm), so that the wall is followed while the base turns instead of jumping to the edges of the door; the segment grows on both sides until two consecutive points are more than 10 cm apart (jump-distance segmentation);
   - **line of the face:** total least squares, centroid `c` and principal direction `φ = ½·atan2(2·Sxy, Sxx − Syy)` of the points, which minimizes the perpendicular distances and works also when the face is perpendicular to the base x axis (where `y = m·x + q` fails); normal `n = (−sin φ, cos φ)`, oriented from the base into the wall;
-  - **goal and errors:** goal point `g = c − 0.75·n`, position error `|g|`, yaw error `atan2(n_y, n_x)`;
-  - **control, in two phases with hysteresis:** to the point, `ω = K_w·α` towards it and `v = K_v·|g|·cos α` (only turning above 0.5 rad, backwards if the point is behind), 0.25 m/s and 0.3 rad/s at most; within 15 cm of the point, rotation on the spot with `ω = K_w·e_ψ` until 0.02 rad, moving again only if the base drifts more than 30 cm away.
+  - **goal kept in `odom`:** goal point `g = c − d·n` (d = `target_distance` of the action goal) and goal yaw `atan2(n_y, n_x)`, computed in the base frame and stored in the `odom` frame together with the wall centre, using the pose of the base from TF (`odom → base_footprint`); at every scan they are brought back into the current base frame. When the wall leaves the field of view of the lidar, which only sees ahead of itself and is 0.53 m ahead of the base centre, the base goes on towards the stored goal with the odometry; the goal is computed again from the scan as soon as the wall is visible (phase 5: before, a wall seen beside the base was lost and the base stopped);
+  - **errors:** position error `|g|` and yaw error `e_ψ` in (−π, π], in the current base frame;
+  - **control, in three phases:** to the point, `ω = K_w·α` towards it and `v = K_v·|g|·cos α` (only turning above 0.5 rad, backwards if the point is behind), 0.25 m/s and 0.3 rad/s at most; within 15 cm of the point, rotation on the spot with `ω = K_w·e_ψ` until 0.02 rad, moving again only if the base drifts more than 30 cm away (hysteresis); facing the wall, a straight motion `v = K_v·(d_face − d)` until the face is within 2 cm of the target distance (phase 5);
+  - **safety:** goals closer than 0.75 m are rejected, and the alignment fails if the face comes closer than 0.60 m, the circumscribed radius of the footprint: the base may stop up to 15 cm before the point and then turns on the spot, so the face must stay beyond 0.60 m (with a goal at 0.70 m the base pushed the wall over);
+  - **end:** success only with the wall in the current scan; failure if the wall is not seen for 2 s (`lost_timeout`) before its goal is known or at the end.
 
-  The position tolerance is 15 cm because the base cannot move sideways: close to the point, a few centimetres of lateral error ask for large turns, which in the first tests turned the base away from the wall until the wall left the field of view of the lidar. The grasp does not need the nominal position, since it measures the marker.
+  The position tolerance is 15 cm because the base cannot move sideways: close to the point, a few centimetres of lateral error ask for large turns, which in the first tests turned the base away from the wall until the wall left the field of view of the lidar. The distance along the normal, instead, is corrected by moving straight, which an unicycle can do: the lateral error stays within 15 cm, inside the ±27 cm that the camera sees sideways from the observation pose. Limit: a wall seen across a corner (two faces in the scan) gives a wrong line, see [Roadmap](#roadmap).
+- **Actions:** the interfaces are in the package `husky_ur_interfaces`, built like the course package `ros2_package_interfaces` (`rosidl_generate_interfaces`, plus `action_msgs`). Each action has a goal, a result sent once at the end and a feedback during the execution, and can be canceled; the client knows when the step is over and how it went, instead of waiting for a line in the log. The servers follow the ROS 2 tutorial "Writing an action server and client (C++)", without its execute thread: in `ros2_kdl_node` and `laser_align_node` the loop already exists (the control step at every joint state, the scan callback), so the goal callbacks only start the motion and the loop publishes the feedback and ends the goal (`succeed`, `abort` or `canceled`); all callbacks run in the single-threaded executor, one at a time, so no variable is shared between threads. `aruco_grasp_node` is both a server (`GraspStep`) and a client (`MoveArm`): the end of the arm motion ends the step, its feedback is forwarded, and a cancel is forwarded to `ros2_kdl_node`. Without a goal, `laser_align_node` publishes no command, so it does not fight with Nav2 on the base topic.
+- **Mission coordinator:** `mission_coordinator.py` inherits from the class of `blocked_passage.py` (map, costmap check, `navigate`) and runs the mission as a sequence: each action goal is sent with `send_goal_async` and its result awaited with `spin_until_future_complete` and a timeout, the same mechanism `BasicNavigator` uses for Nav2. A step succeeds only with status `SUCCEEDED` and `success` true; after the timeout the goal is canceled. Only `approach` (marker detected a moment after the motion) and `grasp` (the wall moved, the step makes a new approach and ends with `success` false) are retried. The arm goes back to the observation pose before the base moves, and the costmaps are cleared, because the removed wall is still marked there. Basiri et al. coordinate their mission with a state machine (SMACH); here the sequence is written directly in Python.
+- **Mission launch:** `mission.launch.py` includes the two existing launch files. The simulation is included in a scoped `GroupAction`: in ROS 2 Humble the arguments of an included launch file stay set after it, and `husky_ur_kdl.launch.py` declares `params_file` (= `kdl_param.yaml`), the same name as the argument of `husky_navigation.launch.py`, so Nav2 was configured with the arm parameters and its controller failed (`No critics defined for FollowPath`); the parameter file of Nav2 is also passed explicitly. The navigation starts after `nav_delay` seconds (`TimerAction`), as it was started by hand once the simulation was running: started together, AMCL and the costmaps wait for scans and transforms that do not exist yet.
 
 ## Roadmap
 
@@ -384,17 +432,27 @@ Then the arm removes the wall with the commands of [Grasping the wall](#grasping
   - [x] 4.3 — AMCL and Nav2 on the map
   - [x] 4.4 — Blocked passage: Nav2 recovery, obstacle checked in the costmap, base stopped
   - [x] 4.5 — Alignment with the lidar: line of the wall face, base in front of it and facing it, at the grasp distance
-- [ ] Phase 5 — Integration: actions, mission coordinator, single configurable launch
+- [x] Phase 5 — Integration
+  - [x] 5.1 — Package `husky_ur_interfaces` with the actions `MoveArm`, `AlignBase`, `GraspStep`
+  - [x] 5.2 — `MoveArm` server in `ros2_kdl_node` (topic kept for goals by hand); motions of 2 s
+  - [x] 5.3 — `AlignBase` server in `laser_align_node`; goal kept in `odom`, safety distance, straight correction of the distance
+  - [x] 5.4 — `GraspStep` server in `aruco_grasp_node`, client of `MoveArm`
+  - [x] 5.5 — Mission coordinator, with a timeout for each step and retries of approach and grasp
+  - [x] 5.6 — Single configurable launch `mission.launch.py`
+  - [ ] 5.7 — Success criteria measured over repeated missions (criteria defined; results file and script for N runs to be added)
 - [ ] Phase 6 — Extensions and improvements:
-  - odometry fused with an IMU by an EKF (`robot_localization`), wider lidar field of view
+  - localization with `robot_localization` (EKF: wheel odometry and IMU, as in Basiri et al.), wider lidar field of view
+  - navigation in an unknown environment, without a prior map (SLAM while navigating, or vision-based navigation), so that the goal is reached in any arena
+  - markerless detection of the walls (depth camera or colour segmentation, as in Basiri et al.)
   - several obstacles told apart by clustering, with the position found in the costmap passed to the laser alignment
+  - laser alignment with the wall seen across a corner (two faces in the scan, e.g. wall turned by 90 degrees): split of the segment at the point farthest from the chord (split step of split-and-merge, Nguyen et al. 2005), line fitted to the longest piece
   - `twist_mux` to choose among several command sources of the base (teleop, Nav2, alignment)
-  - multiple walls (one `DetachableJoint` per wall, `aruco_ros marker_publisher` for several markers), transport to a deposit area, markerless detection
+  - multiple walls (one `DetachableJoint` per wall, `aruco_ros marker_publisher` for several markers), transport to a deposit area
   - grasp verification: contact detection (Gazebo contact sensor on the gripper, or external torque estimated from the commanded torques and the model) and a check after lifting that the wall rose with the gripper (gravity torques or depth camera), with retry on failure
   - walls tilted on a ramp or lying on the ground: full marker orientation, approach along the marker normal, one marker per face, centre of mass of the payload computed for the grasped face
   - moving walls: target updated during the approach (position-based visual servoing) instead of a check before the descent
   - filtering of the marker pose over several detections; unknown payload estimated after the grasp (payload identification) instead of read from the world file
-  - goals as actions with feedback and result, so that the sequence does not rely on waiting for `Motion completed`
+  - duration of each arm motion from its length and a maximum speed, instead of a fixed duration; settling phase at the end of a motion, with the result sent when the measured error is below a threshold
 
 ## Changes by phase
 
@@ -507,6 +565,21 @@ Files created (**new**) and modified (**mod.**) in each phase. Paths starting wi
 - **mod.** `docker_scripts/Dockerfile`, `docker_run_container.sh`, `docker_connect.sh`: coloured prompt in the container
 - **mod.** `README.md`: navigation, code origin
 
+### Phase 5 — Integration
+
+- **new** `src/husky_ur_interfaces/`: package of the actions (`package.xml`, `CMakeLists.txt`, `action/MoveArm.action`, `AlignBase.action`, `GraspStep.action`)
+- **mod.** `src/husky_ur_control/src/ros2_kdl_node.cpp`: action server `MoveArm`
+- **mod.** `src/husky_ur_control/src/aruco_grasp_node.cpp`: action server `GraspStep`, client of `MoveArm`, topic commands removed
+- **mod.** `src/husky_ur_control/config/kdl_param.yaml`: motions of 2 s
+- **mod.** `src/husky_ur_control/CMakeLists.txt`, `package.xml`: `rclcpp_action` and `husky_ur_interfaces` dependencies
+- **mod.** `src/husky_ur_navigation/src/laser_align_node.cpp`: action server `AlignBase`, goal kept in `odom`, safety distance, straight correction
+- **mod.** `src/husky_ur_navigation/scripts/blocked_passage.py`: navigation as a method, node name as argument
+- **new** `src/husky_ur_navigation/scripts/mission_coordinator.py`: mission coordinator
+- **new** `src/husky_ur_navigation/launch/mission.launch.py`: single launch of the mission
+- **mod.** `src/husky_ur_navigation/launch/husky_navigation.launch.py`: `rviz` argument
+- **mod.** `src/husky_ur_navigation/CMakeLists.txt`, `package.xml`: actions, coordinator, `husky_ur_control` dependency
+- **mod.** `README.md`: actions, mission, roadmap
+
 ## Credits
 
 - The Docker scripts in `docker_scripts/` come from the course repository [RoboticsLab2026/ros2_docker_scripts](https://github.com/RoboticsLab2026/ros2_docker_scripts). Changes made for this project:
@@ -529,7 +602,8 @@ Files created (**new**) and modified (**mod.**) in each phase. Paths starting wi
   - the orientation follows an axis-angle interpolation with the time law of the position, with feed-forward angular velocity and the gain `Ko` on the orientation error (the original keeps the initial orientation, without gain);
   - the payload of the held object is added to the KDL model, and removed, following `/arm/gripper/state`;
   - instead of the error norm at every step, one line at the start and one at the end of each motion, with mean, maximum and final position and orientation errors.
-  - the parameter `initial_motion` (phase 4): with `false` the first motion is skipped and the arm holds its home pose until a goal arrives.
+  - the parameter `initial_motion` (phase 4): with `false` the first motion is skipped and the arm holds its home pose until a goal arrives;
+  - the action server `MoveArm` (phase 5), with the checks of the topic goals moved to `check_goal` and the planning to `start_motion`, feedback every 50 control steps and the result at the end of the motion.
 - `husky_ur_control/launch/husky_ur_kdl.launch.py` follows `iiwa_kdl.launch.py` of the same package: it includes the robot launch of this project instead of `iiwa.launch.py` (so the `OpaqueFunction` that computes its arguments is not needed), accepts only the `effort` command interface and sets `use_sim_time`. `config/kdl_param.yaml` has the same name and structure as the course one. `CMakeLists.txt` is the course one without the `ros2_kdl_node_example` target; `package.xml` keeps the course dependencies, with `husky_ur_description` in place of `iiwa_bringup`.
 - `worlds/wall.sdf` and `worlds/arena.sdf` start from the empty world of Gazebo Fortress (`empty.sdf`). The `DetachableJoint` configuration follows the Gazebo example `detachable_joint.sdf`. The marker texture `aruco-201.png` and its material come from the model `arucotag` of the course repository `ros2_iiwa`.
 - The ArUco detector is `aruco_ros` (PAL Robotics), with the parameters of its `single.launch.py`, as in the course package `ros2_vision`. `aruco_grasp_node.cpp` is new, written in the style of the course node.
@@ -537,6 +611,8 @@ Files created (**new**) and modified (**mod.**) in each phase. Paths starting wi
 - The navigation package follows the course package `ros2_fra2mo` (RoboticsLab2026): `config/slam.yaml`, `config/navigation.yaml`, `rviz/slam_view.rviz` and `rviz/navigation.rviz` are its files, with the changes listed in the design notes; `husky_slam.launch.py` and `husky_navigation.launch.py` are `fra2mo_slam.launch.py` and `fra2mo_navigation.launch.py` with our package, the `world` argument and the removal of the wall (SLAM), the map of the arena and the command relay (navigation). `blocked_passage.py` starts from its script `reach_goal.py` (originally a `nav2_simple_commander` example by Samsung Research America, Apache 2.0).
 - Mapping, localization and navigation use `slam_toolbox` (Steve Macenski), `nav2_map_server`, `nav2_amcl` and the other Nav2 servers started by `nav2_bringup`, and `nav2_simple_commander`.
 - `laser_align_node.cpp` follows the structure of `publisher_member_function.cpp` and `subscriber_member_function.cpp` of the course package `ros2_package`. The jump-distance segmentation is the method of the package `laser_segmentation` (A. J. Tudela), not its code; the line of the face is a standard total least squares fit (principal direction of the points); the alignment of the base with the laser before the grasp, going to the point and then turning to face the wall, follows Basiri et al., one of the suggested papers.
+- The action package `husky_ur_interfaces` follows the course package `ros2_package_interfaces` (RoboticsLab2026), with `.action` files as in the ROS 2 tutorial "Creating an action". The action servers in `ros2_kdl_node.cpp`, `laser_align_node.cpp` and `aruco_grasp_node.cpp`, the action client in `aruco_grasp_node.cpp` and the clients in `mission_coordinator.py` follow the ROS 2 Humble tutorials "Writing an action server and client" (C++ and Python).
+- `mission_coordinator.py` inherits from `blocked_passage.py` (from `reach_goal.py` of `ros2_fra2mo`); `mission.launch.py` follows `husky_navigation.launch.py` (from `fra2mo_navigation.launch.py`), with `GroupAction`, `TimerAction` and `IfCondition` of the ROS 2 `launch` package.
 
 ## Code origin
 
@@ -559,7 +635,8 @@ Where each file of the repository comes from. **Course**: a repository of the co
 | `husky_ur_description/models/wall/` | New + Course | model in the form of the course model `arucotag`; texture `aruco-201.png` from `arucotag` (`ros2_iiwa`) |
 | `husky_ur_control/include/*.h`, `src/kdl_robot.cpp`, `src/kdl_control.cpp`, `src/kdl_planner.cpp` | Course (`ros2_kdl_package`) | `kdl_control` and `kdl_planner` unchanged; `kdl_robot`: chain between named links, Jacobian sizes, `setPayload` |
 | `husky_ur_control/src/ros2_kdl_node.cpp` | Course (`ros2_kdl_package`) | changes listed in [Credits](#credits) |
-| `husky_ur_control/src/aruco_grasp_node.cpp` | New | in the style of the course node |
+| `husky_ur_control/src/aruco_grasp_node.cpp` | New | in the style of the course node; action server and client from the ROS 2 tutorial (Library documentation) |
+| `husky_ur_interfaces/` | Course (`ros2_package_interfaces`) | same `package.xml` and `CMakeLists.txt`; `.action` files as in the ROS 2 tutorial "Creating an action" |
 | `husky_ur_control/launch/husky_ur_kdl.launch.py` | Course (`ros2_kdl_package`) | from `iiwa_kdl.launch.py`; `aruco_ros` parameters from its `single.launch.py` (Library, as in the course package `ros2_vision`); `payload_from_sdf` is new |
 | `husky_ur_control/config/kdl_param.yaml`, `CMakeLists.txt`, `package.xml` | Course (`ros2_kdl_package`) | same structure; new parameters and dependencies |
 | `husky_ur_navigation/config/slam.yaml` | Course (`ros2_fra2mo`) | Husky frames and topic, `HuberLoss`, minimum travel 0.2 |
@@ -570,9 +647,11 @@ Where each file of the repository comes from. **Course**: a repository of the co
 | `husky_ur_navigation/maps/arena.pgm`, `arena.yaml` | Generated | built with `slam_toolbox` and saved with `map_saver_cli` |
 | `husky_ur_navigation/scripts/cmd_vel_relay.py` | New | standard `rclpy` publisher and subscriber |
 | `husky_ur_navigation/scripts/blocked_passage.py` | Course (`ros2_fra2mo`) | from `reach_goal.py` (a `nav2_simple_commander` example by Samsung Research America); detection of the blocked passage and obstacle check in the costmap are new |
-| `husky_ur_navigation/src/laser_align_node.cpp` | New, on a Course template | structure of the `ros2_package` publisher and subscriber; segmentation method of `laser_segmentation` (idea, not code); line fit by total least squares (standard method); alignment from Basiri et al. (idea) |
+| `husky_ur_navigation/src/laser_align_node.cpp` | New, on a Course template | structure of the `ros2_package` publisher and subscriber; segmentation method of `laser_segmentation` (idea, not code); line fit by total least squares (standard method); alignment from Basiri et al. (idea); action server from the ROS 2 tutorial |
+| `husky_ur_navigation/scripts/mission_coordinator.py` | New, on Course code | inherits from `blocked_passage.py` (`reach_goal.py`); action clients from the ROS 2 tutorial (Python) |
+| `husky_ur_navigation/launch/mission.launch.py` | Course (`ros2_fra2mo`) | structure of `fra2mo_navigation.launch.py`; scoped group, delay and conditions from the `launch` package |
 | `husky_ur_navigation/CMakeLists.txt`, `package.xml` | Course | in the form of `ros2_fra2mo` and `ros2_package` |
 
 ## Use of AI tools
 
-This project was developed with the help of Claude (Anthropic) as an assistant, used for searching packages and reference repositories, reading the suggested papers, discussing the system architecture, proposing code changes and configuration, writing the new nodes (marked **New** in [Code origin](#code-origin)), analysing the maps and the odometry measurements, testing changes in throwaway containers, and drafting the documentation. The author inserted every change in the repository, ran the tests in the simulation and reviewed the code.
+This project was developed with the help of Claude (Anthropic) as an assistant, used for searching packages and reference repositories, reading the suggested papers, discussing the system architecture, proposing code changes and configuration, writing the new nodes (marked **New** in [Code origin](#code-origin)), analysing the maps and the odometry measurements, diagnosing the failures of the tests from their logs and images, testing changes in throwaway containers, and drafting the documentation. The author inserted every change in the repository, ran the tests in the simulation and reviewed the code.

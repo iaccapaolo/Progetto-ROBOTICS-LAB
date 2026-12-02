@@ -1,0 +1,9 @@
+# Goal: one step of the grasp sequence
+string command           # approach, grasp, attach, lift, place, lower, release
+---
+# Result
+bool success
+string message           # e.g. marker not visible, gripper off the plate
+---
+# Feedback
+float64 position_error   # m, position error of the arm motion of the step

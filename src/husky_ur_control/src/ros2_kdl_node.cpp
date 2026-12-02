@@ -20,6 +20,9 @@
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp/wait_for_message.hpp"
 
+#include "rclcpp_action/rclcpp_action.hpp"
+#include "husky_ur_interfaces/action/move_arm.hpp"
+
 #include "kdl_robot.h"
 #include "kdl_control.h"
 #include "kdl_planner.h"
@@ -28,6 +31,9 @@
 using namespace KDL;
 using FloatArray = std_msgs::msg::Float64MultiArray;
 using namespace std::chrono_literals;
+using MoveArm = husky_ur_interfaces::action::MoveArm;
+using GoalHandleMoveArm = rclcpp_action::ServerGoalHandle<MoveArm>;
+
 
 class Iiwa_pub_sub : public rclcpp::Node
 {
@@ -203,6 +209,12 @@ class Iiwa_pub_sub : public rclcpp::Node
             goalSubscriber_ = this->create_subscription<geometry_msgs::msg::Pose>(
                 "/arm/goal_pose", 10, std::bind(&Iiwa_pub_sub::goal_subscriber, this, std::placeholders::_1));
 
+            // the same goals as an action: feedback during the motion, result at the end, cancel
+            moveArmServer_ = rclcpp_action::create_server<MoveArm>(this, "/arm/move_arm",
+                std::bind(&Iiwa_pub_sub::handle_goal, this, std::placeholders::_1, std::placeholders::_2),
+                std::bind(&Iiwa_pub_sub::handle_cancel, this, std::placeholders::_1),
+                std::bind(&Iiwa_pub_sub::handle_accepted, this, std::placeholders::_1));
+                
             // state of the gripper, to add or remove the payload in the dynamic model
             gripperSubscriber_ = this->create_subscription<std_msgs::msg::String>(
                 "/arm/gripper/state", 10, std::bind(&Iiwa_pub_sub::gripper_subscriber, this, std::placeholders::_1));
@@ -324,6 +336,19 @@ class Iiwa_pub_sub : public rclcpp::Node
             }
             t_+=dt;
 
+            // motion canceled by the action client: end the trajectory here, the arm holds the last reference
+            if (goal_handle_ && goal_handle_->is_canceling()){
+                t_ = traj_duration_;
+                moving_ = false;
+                auto result = std::make_shared<MoveArm::Result>();
+                result->success = false;
+                result->message = "Motion canceled";
+                result->final_error = err_last_;
+                goal_handle_->canceled(result);
+                goal_handle_.reset();
+                RCLCPP_INFO(get_logger(), "Motion canceled");
+            }
+
             if (t_ < traj_duration_){
         
                 // first step of a motion: reset the error statistics
@@ -386,6 +411,13 @@ class Iiwa_pub_sub : public rclcpp::Node
                 err_last_ = error.norm();      o_err_last_ = o_error.norm();
                 err_steps_++;
 
+                // action feedback every 50 control steps (10 Hz with joint states at 500 Hz)
+                if (goal_handle_ && err_steps_ % 50 == 0){
+                    auto feedback = std::make_shared<MoveArm::Feedback>();
+                    feedback->elapsed = t_;
+                    feedback->position_error = err_last_;
+                    goal_handle_->publish_feedback(feedback);
+                }
 
                 if(cmd_interface_ == "position"){
                     // Next Frame
@@ -459,6 +491,14 @@ class Iiwa_pub_sub : public rclcpp::Node
                         "Orientation error [mrad]: mean %.3f, max %.3f, final %.3f",
                         1000*err_sum_/err_steps_, 1000*err_max_, 1000*err_last_,
                         1000*o_err_sum_/err_steps_, 1000*o_err_max_, 1000*o_err_last_);
+                    if (goal_handle_){
+                        auto result = std::make_shared<MoveArm::Result>();
+                        result->success = true;
+                        result->message = "Motion completed";
+                        result->final_error = err_last_;
+                        goal_handle_->succeed(result);
+                        goal_handle_.reset();
+                    }
                 }
                 
                 // Send joint velocity commands
@@ -493,24 +533,27 @@ class Iiwa_pub_sub : public rclcpp::Node
         }
 
 
-        void goal_subscriber(const geometry_msgs::msg::Pose& msg){
-            if (traj_type_ != "linear"){
-                RCLCPP_WARN(get_logger(), "Goal rejected: only with traj_type linear"); return;
-            }
-            if (t_ < traj_duration_){
-                RCLCPP_WARN(get_logger(), "Goal rejected: the arm is still moving"); return;
-            }
-            Eigen::Vector3d end_position(msg.position.x, msg.position.y, msg.position.z);
+        // reason why a goal cannot be executed now, empty if it can (goals from the topic and from the action)
+        std::string check_goal(const geometry_msgs::msg::Pose& pose){
+            if (traj_type_ != "linear") return "only with traj_type linear";
+            if (t_ < traj_duration_) return "the arm is still moving";
+            Eigen::Vector3d end_position(pose.position.x, pose.position.y, pose.position.z);
             if (end_position.norm() > max_reach_){
-                RCLCPP_WARN(get_logger(), "Goal rejected: %.2f m from the arm base, beyond max_reach", end_position.norm()); return;
+                return std::to_string(end_position.norm()) + " m from the arm base, beyond max_reach";
             }
+            return "";
+        }
+
+        // straight line from the current pose of the grasp point to the goal pose
+        void start_motion(const geometry_msgs::msg::Pose& pose){
+            Eigen::Vector3d end_position(pose.position.x, pose.position.y, pose.position.z);
             // the new motion starts from the current pose of the grasp point
             KDL::Frame cartpos = robot_->getEEFrame();
             Eigen::Vector3d init_position(cartpos.p.data);
             // rotation from the current to the goal orientation, as axis (in the current frame) and angle
             R_init_ = cartpos.M;
-            KDL::Rotation R_end = KDL::Rotation::Quaternion(msg.orientation.x, msg.orientation.y,
-                                                            msg.orientation.z, msg.orientation.w);
+            KDL::Rotation R_end = KDL::Rotation::Quaternion(pose.orientation.x, pose.orientation.y,
+                                                            pose.orientation.z, pose.orientation.w);
             rot_angle_ = (R_init_.Inverse()*R_end).GetRotAngle(rot_axis_);
 
             planner_ = KDLPlanner(traj_duration_, acc_duration_, init_position, end_position);
@@ -519,6 +562,38 @@ class Iiwa_pub_sub : public rclcpp::Node
                         end_position[0], end_position[1], end_position[2], rot_angle_*180.0/M_PI);
         }
 
+        void goal_subscriber(const geometry_msgs::msg::Pose& msg){
+            std::string reason = check_goal(msg);
+            if (!reason.empty()){
+                RCLCPP_WARN(get_logger(), "Goal rejected: %s", reason.c_str()); return;
+            }
+            start_motion(msg);
+        }
+
+        // action server (tutorial "Writing an action server and client (C++)"): same checks as the topic
+        rclcpp_action::GoalResponse handle_goal(const rclcpp_action::GoalUUID & uuid,
+                                                std::shared_ptr<const MoveArm::Goal> goal){
+            (void)uuid;
+            std::string reason = check_goal(goal->pose);
+            if (!reason.empty()){
+                RCLCPP_WARN(get_logger(), "Action goal rejected: %s", reason.c_str());
+                return rclcpp_action::GoalResponse::REJECT;
+            }
+            return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
+        }
+
+        rclcpp_action::CancelResponse handle_cancel(const std::shared_ptr<GoalHandleMoveArm> goal_handle){
+            (void)goal_handle;
+            RCLCPP_INFO(get_logger(), "Cancel request received");
+            return rclcpp_action::CancelResponse::ACCEPT;
+        }
+
+        // no execute thread as in the tutorial: the control loop (cmd_publisher) runs the motion,
+        // publishes the feedback and ends the goal
+        void handle_accepted(const std::shared_ptr<GoalHandleMoveArm> goal_handle){
+            goal_handle_ = goal_handle;
+            start_motion(goal_handle->get_goal()->pose);
+        }
         
         void gripper_subscriber(const std_msgs::msg::String& msg){
             if (msg.data == "attached"){
@@ -571,6 +646,8 @@ class Iiwa_pub_sub : public rclcpp::Node
         rclcpp::TimerBase::SharedPtr timer_; 
         rclcpp::TimerBase::SharedPtr subTimer_;
         rclcpp::Node::SharedPtr node_handle_;
+        rclcpp_action::Server<MoveArm>::SharedPtr moveArmServer_;
+        std::shared_ptr<GoalHandleMoveArm> goal_handle_;   // action goal being executed, null if none
 
         std::vector<double> desired_commands_ = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
         KDL::JntArray joint_positions_;

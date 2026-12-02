@@ -13,6 +13,7 @@ from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.substitutions import FindPackageShare
 from ament_index_python.packages import get_package_share_directory
 from launch_ros.actions import Node
+from launch.conditions import IfCondition
 
 
 def generate_launch_description():
@@ -25,6 +26,12 @@ def generate_launch_description():
     map_yaml_file = LaunchConfiguration('map')
     params_file = LaunchConfiguration('params_file')
     use_sim_time = LaunchConfiguration('use_sim_time')
+    rviz = LaunchConfiguration('rviz')
+
+
+    declare_rviz_cmd = DeclareLaunchArgument(
+        'rviz', default_value='true', description='Start RViz with the navigation view'
+    )
 
     declare_map_yaml_cmd = DeclareLaunchArgument(
         'map',
@@ -65,6 +72,7 @@ def generate_launch_description():
         name='rviz2',
         arguments=['-d', rviz_config_file],
         parameters=[{'use_sim_time': use_sim_time}],
+        condition=IfCondition(rviz),
         output='screen'
     )
 

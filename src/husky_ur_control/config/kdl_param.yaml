@@ -5,11 +5,11 @@ ros2_kdl_node:
     # 15 cm off the ideal pose (tolerance of the laser alignment)
     end_position_x: 0.55
     end_position_y: 0.0
-    end_position_z: 0.40
-    traj_duration: 4.0    # s
-    acc_duration: 1.0     # s
+    end_position_z: 0.62
+    traj_duration: 2.0     # s
+    acc_duration: 0.50     # s
     # Steps of the trajectory, one per joint state message (500 Hz x 4 s), so dt = 2 ms
-    trajectory_len: 2000
+    trajectory_len: 1000
 
     # Gain of the position error in the CLIK (1/s)
     Kp: 10.0

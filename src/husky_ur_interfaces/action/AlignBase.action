@@ -1,0 +1,12 @@
+# Goal: distance of the wall face from the base centre, base facing the wall
+float64 target_distance  # m
+---
+# Result
+bool success
+string message           # e.g. wall not found in the scan
+float64 wall_distance    # m, distance of the wall face reached
+float64 yaw_error        # rad, yaw of the base with respect to the normal of the face
+---
+# Feedback
+float64 position_error   # m, distance of the base centre from the goal point (e_p)
+float64 yaw_error        # rad, e_psi
