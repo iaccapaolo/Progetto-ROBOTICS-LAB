@@ -321,12 +321,7 @@ private:
   void check_lost(const std::string & reason)
   {
     if ((this->now() - last_seen_).seconds() > lost_timeout_) {
-      auto result = std::make_shared<AlignBase::Result>();
-      result->success = false;
-      result->message = reason;
-      goal_handle_->abort(result);
-      goal_handle_.reset();
-      RCLCPP_WARN(this->get_logger(), "Alignment aborted: %s", reason.c_str());
+      end_goal(Outcome::kAborted, reason);
     }
   }
 
@@ -364,13 +359,7 @@ private:
     goal_handle_.reset();
   }
 
-  // Ends the goal if the wall has not been seen for lost_timeout seconds
-  void check_lost(const std::string & reason)
-  {
-    if ((this->now() - last_seen_).seconds() > lost_timeout_) {
-      end_goal(Outcome::kAborted, reason);
-    }
-  }
+
 
 
   double target_distance_, search_angle_, jump_distance_;

@@ -9,7 +9,7 @@ slam:
     ceres_loss_function: HuberLoss
 
     # ROS Parameters
-    odom_frame: odom                 # published by the diff_drive_controller of the base
+    odom_frame: odom                 # published by the EKF of robot_localization (wheels and gyroscope)
     map_frame: map
     base_frame: base_footprint       # projection of base_link on the ground (Clearpath a200 macro)
     scan_topic: /platform/scan       # front lidar of the base

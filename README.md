@@ -107,6 +107,7 @@ Progetto-ROBOTICS-LAB/
         ├── launch/husky_slam.launch.py   # SLAM of the arena, without the wall (from fra2mo_slam.launch.py)
         ├── launch/husky_navigation.launch.py # map server, AMCL, Nav2, command relay, RViz (from fra2mo_navigation.launch.py)
         ├── launch/mission.launch.py      # whole mission: simulation, navigation, alignment, coordinator
+        ├── launch/husky_slam_navigation.launch.py # SLAM and Nav2 together, without a prior map (from fra2mo_explore.launch.py)
         ├── maps/arena.pgm, arena.yaml    # map of the arena built with SLAM
         ├── rviz/                         # RViz views of the course package
         ├── scripts/
@@ -399,6 +400,7 @@ Every step has a timeout (60 s for the alignment, 30 s for an arm motion or a gr
 - **Sensor frames:** `ignition_frame_id` sets the frame of the sensor messages to the URDF link, instead of Gazebo's scoped name, which does not exist in the ROS TF tree.
 - **Mesh resolution:** Clearpath and UR meshes use `package://` URIs, so the launch file adds every package's `share/` folder to `IGN_GAZEBO_RESOURCE_PATH`, as `clearpath_gz` does.
 - **Navigation package:** `husky_ur_navigation` follows the course package `ros2_fra2mo`: the same launch files, parameter files and RViz views, adapted to the frames and topics of the Husky (`odom`, `base_footprint`, `/platform/scan`, `/platform/odom`).
+- **Navigation without a prior map:** `husky_slam_navigation.launch.py`, from the course `fra2mo_explore.launch.py`, includes the SLAM launch (in a scoped group, since both declare an argument `rviz`) and `navigation_launch.py` of `nav2_bringup`, the Nav2 servers without `map_server` and AMCL: `slam_toolbox` publishes `/map` and `map → odom` while the base moves, and Nav2 plans on the map that grows, also through unknown cells (`allow_unknown` of the planner). The `map` frame is born on the start pose of the base, so it coincides with the Gazebo world. The SLAM launch removes the wall only on request (`remove_wall`, true to build the static map). With the EKF the map of the two rooms comes out straight; in phase 4, with the wheel odometry alone, the same mapping had turned a room by 25°. At start the base turns on the spot; the likely cause is a recovery of Nav2 (clear the costmaps, spin) while the map is still nearly empty, to be confirmed with `number_of_recoveries` in the feedback of the goal.
 - **Mapping:** `slam_toolbox` with the course `slam.yaml`, run by `sync_slam_toolbox_node`, which processes every scan instead of skipping some when it falls behind. The wall is removed from the simulation by the SLAM launch (service `/world/arena/remove`), so that the static map stays valid after the wall has been taken away; the lidar sees it again during navigation. Compared with the course robot, the Husky has a 180° lidar instead of a 360° one and skid-steer rotations, which slip, and the arena has long walls without features: with the course values the scan matching turned a whole room by about 25°. Two parameters fixed it: `minimum_travel_distance` and `minimum_travel_heading` from 0.01 to 0.2, so that a new scan enters the graph only after 20 cm or 0.2 rad of motion and is matched against a larger overlap, and `ceres_loss_function: HuberLoss`, a robust loss that weighs less the wrong scan matches (suggested in the `slam_toolbox` issues for lidars with a limited field of view).
 - **Localization:** AMCL (particle filter) on the saved map, with the course parameters: differential motion model (the skid steer is treated as a differential robot, as in the wheel controller), likelihood field laser model, initial pose `(0, 0, 0.087)`: the map is turned by about 5° with respect to the world, and the robot starts with that yaw in the map frame (with yaw 0, the scan does not match the map until the robot moves and AMCL updates, and the walls appear as obstacles). It publishes `map → odom`, which corrects the drift of the wheel odometry.
 - **Odometry with an EKF (`robot_localization`):** as on Clearpath's Husky (`clearpath_control`: `localization.yaml`, `localization.launch.py`), `ekf_node` publishes `odom → base_link` and `/platform/odom/filtered`, started by the robot launch file. It is the local EKF of REP-105 (`world_frame: odom`): a continuous estimate without jumps, while AMCL keeps correcting it with `map → odom`. `two_d_mode` fixes z, roll and pitch on the flat floor. From the wheels it fuses only velocities: forward, lateral (always zero, the non-holonomic constraint used as a measurement) and yaw rate; from the IMU only the yaw rate of the gyroscope, as Clearpath does for the IMUs of its robots. Unlike Clearpath, it does not fuse the wheel pose: with the gyroscope, the wheel yaw, integrated and drifting with the slip, would pull the estimate against it. The weights are the covariances: 0.01 on the wheel yaw rate, while the IMU messages from the bridge have zero covariances, which `robot_localization` raises to 10⁻⁹; in both cases the gyroscope takes almost all the weight of the yaw rate. In a first test, after a few turns on the spot driven with the keyboard, the yaw of the EKF was 0.06° from the Gazebo ground truth, the one of the wheels alone 21°.
@@ -453,7 +455,11 @@ Every step has a timeout (60 s for the alignment, 30 s for an arm motion or a gr
   - [x] 6.1 — Odometry with `robot_localization`: simulated IMU, EKF fusing the wheel velocities and the gyroscope, `odom → base_link` from the EKF, Gazebo ground truth
   - measured evaluation of the localization against the Gazebo ground truth: rotation on the spot at several speeds, uncalibrated wheel separation multiplier (1.875), closed path in room A, whole mission; analysis script reading a `ros2 bag` (drift, yaw error, AMCL aligned to the world)
   - wider lidar field of view
-  - navigation in an unknown environment, without a prior map (SLAM while navigating, or vision-based navigation), so that the goal is reached in any arena
+  - [ ] 6.2 — Navigation in an unknown environment, without a prior map
+    - [x] SLAM and Nav2 together (`husky_slam_navigation.launch.py`): goal in room B reached without the saved map, with the map built on the way (arena without the wall)
+    - [ ] a world never mapped, with a different layout
+    - [ ] exploration towards the frontiers (`explore_lite`, as in the course), optional
+    - [ ] mission in an unknown environment: blocked passage without a static map (wall recognized by lidar and camera), recoveries of Nav2 at start not taken as a blocked passage
   - robot on a ramp (a plane tilted by 10–15° in the arena, with the wall on it): EKF in 3D (`two_d_mode: false`, roll and pitch from the IMU, observable from gravity, and all the angular velocities); gravity vector of the arm dynamic model computed from the measured base orientation, g_arm = R_bᵀ·(0, 0, −9.81), in place of the fixed (0, 0, −9.81) of `KDLRobot`; grasp with the full wall orientation (`grasp_rotation` = R_wall·Ry(π), approach along the plate normal); errors measured against the Gazebo ground truth. Limit: navigation on uneven terrain needs a 3D lidar (ground removal, elevation mapping, 3D SLAM), since the scan plane of the 2D lidar tilts with the base
   - outdoor localization with GPS, as in Basiri et al.: dual EKF (local in `odom`, global in `map`) with `navsat_transform_node`, in place of AMCL, in an outdoor world with geographic coordinates; not in the indoor arena, where there is no GPS signal
   - markerless detection of the walls (depth camera or colour segmentation, as in Basiri et al.)
@@ -604,6 +610,13 @@ Files created (**new**) and modified (**mod.**) in each phase. Paths starting wi
 - **mod.** `src/husky_ur_navigation/scripts/blocked_passage.py`: `check_obstacle` in place of `find_obstacle`
 - **mod.** `CMakeLists.txt`, `package.xml` of both packages: `tf2_geometry_msgs`, `tf2_kdl`
 - **mod.** `README.md`: design notes, roadmap
+
+### Phase 6.2 — Navigation without a prior map (in progress)
+
+- **new** `src/husky_ur_navigation/launch/husky_slam_navigation.launch.py`: SLAM and Nav2 together
+- **mod.** `src/husky_ur_navigation/launch/husky_slam.launch.py`: arguments `remove_wall`, `rviz`
+- **mod.** `src/husky_ur_navigation/config/slam.yaml`: comment on the odom frame
+- **mod.** `src/husky_ur_navigation/src/laser_align_node.cpp`: duplicate `check_lost` of phase 6.0 removed (that commit did not compile)
 
 ### Phase 6.1 — Odometry with robot_localization
 

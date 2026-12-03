@@ -12,7 +12,7 @@ from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
 from ament_index_python.packages import get_package_share_directory
-
+from launch.conditions import IfCondition
 
 def generate_launch_description():
     slam_params_file = LaunchConfiguration('slam_params_file')
@@ -35,6 +35,15 @@ def generate_launch_description():
         'world', default_value='arena', description='Name of the Gazebo world being mapped'
     )
 
+    remove_wall_arg = DeclareLaunchArgument(
+        'remove_wall', default_value='true',
+        description='Remove the movable wall from the simulation (true to build the static map)'
+    )
+
+    rviz_arg = DeclareLaunchArgument(
+        'rviz', default_value='true', description='Start RViz with the SLAM view'
+    )
+
     # The movable wall must not be part of the static map: remove it from the simulation
     remove_wall = ExecuteProcess(
         cmd=['ign', 'service', '-s', ['/world/', LaunchConfiguration('world'), '/remove'],
@@ -42,6 +51,7 @@ def generate_launch_description():
              '--reptype', 'ignition.msgs.Boolean',
              '--timeout', '3000', '--req', 'name: "wall" type: MODEL'],
         output='screen',
+        condition=IfCondition(LaunchConfiguration('remove_wall')),
     )
 
     slam_node = Node(
@@ -58,8 +68,9 @@ def generate_launch_description():
         name='rviz2',
         arguments=['-d', rviz_config_file],
         parameters=[{'use_sim_time': use_sim_time}],
+        condition=IfCondition(LaunchConfiguration('rviz')),
         output='screen'
     )
 
-    return LaunchDescription([use_sim_time_arg, slam_params_file_arg, world_arg,
+    return LaunchDescription([use_sim_time_arg, slam_params_file_arg, world_arg, remove_wall_arg, rviz_arg,
                               remove_wall, slam_node, rviz_node])
