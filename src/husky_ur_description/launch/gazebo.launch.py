@@ -88,9 +88,24 @@ def generate_launch_description():
             '/arm/gripper/attach@std_msgs/msg/Empty]ignition.msgs.Empty',
             '/arm/gripper/detach@std_msgs/msg/Empty]ignition.msgs.Empty',
             '/arm/gripper/state@std_msgs/msg/String[ignition.msgs.StringMsg',
+            '/platform/imu@sensor_msgs/msg/Imu[ignition.msgs.IMU',
+            '/platform/ground_truth@nav_msgs/msg/Odometry[ignition.msgs.Odometry',
         ],
         output='screen',
     )
+
+
+    # EKF of robot_localization (as localization.launch.py of clearpath_control): wheel odometry and IMU gyroscope,
+    # publishes odom -> base_link in place of the wheel controller
+    ekf_node = Node(
+        package='robot_localization',
+        executable='ekf_node',
+        name='ekf_node',
+        output='screen',
+        parameters=[os.path.join(pkg_share, 'config', 'localization.yaml')],
+        remappings=[('odometry/filtered', '/platform/odom/filtered')],
+    )
+    
 
 
     # The simulation is paused: activation waits for the first simulation step,
@@ -142,5 +157,6 @@ def generate_launch_description():
         gz_spawn_entity,
         clock_bridge,
         sensors_bridge,
+        ekf_node,
         delay_controllers,
     ])

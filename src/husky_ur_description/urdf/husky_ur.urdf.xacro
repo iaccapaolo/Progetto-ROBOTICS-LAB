@@ -34,6 +34,7 @@
   <!-- Sensors: front lidar of the base, RGB-D camera on the wrist -->
   <xacro:include filename="$(find husky_ur_description)/urdf/sensors.urdf.xacro"/>
   <xacro:front_lidar parent="front_bumper_mount"/>
+  <xacro:base_imu parent="base_link"/>
   <xacro:wrist_camera parent="arm_tool0" prefix="arm_"/>
 
 

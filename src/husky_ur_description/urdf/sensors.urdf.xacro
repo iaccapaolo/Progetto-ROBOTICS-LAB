@@ -1,12 +1,23 @@
 <?xml version="1.0"?>
 <robot xmlns:xacro="http://ros.org/wiki/xacro">
 
-  <!-- Gazebo system that runs the rendering sensors (lidar, cameras).
-       The empty world does not load it, so it comes with the robot,
+  <!-- Gazebo systems that run the sensors: rendering sensors (lidar, cameras) and IMU.
+       The empty world does not load them, so they come with the robot,
        as in the course iiwa example. -->
   <gazebo>
     <plugin filename="ignition-gazebo-sensors-system" name="ignition::gazebo::systems::Sensors">
       <render_engine>ogre2</render_engine>
+    </plugin>
+    <!-- IMU sensors are computed by their own system, not by the rendering one -->
+    <plugin filename="ignition-gazebo-imu-system" name="ignition::gazebo::systems::Imu"/>
+    <!-- Ground truth: the true pose of the robot from the simulation, only to measure the estimation errors -->
+    <plugin filename="ignition-gazebo-odometry-publisher-system"
+            name="ignition::gazebo::systems::OdometryPublisher">
+      <odom_frame>world</odom_frame>
+      <robot_base_frame>base_link</robot_base_frame>
+      <odom_topic>platform/ground_truth</odom_topic>
+      <odom_publish_frequency>50</odom_publish_frequency>
+      <dimensions>2</dimensions>
     </plugin>
   </gazebo>
 
@@ -50,6 +61,46 @@
       </sensor>
     </gazebo>
   </xacro:macro>
+
+  <!-- IMU of the base (structure of the microstrain_imu macro of clearpath_sensors_description).
+       Its gyroscope gives the yaw rate to the EKF of robot_localization; the noise is that of the Gazebo IMU example -->
+  <xacro:macro name="base_imu" params="parent">
+    <link name="imu_link">
+      <visual>
+        <geometry><box size="0.02 0.02 0.005"/></geometry>
+        <material name="imu_grey"><color rgba="0.3 0.3 0.3 1"/></material>
+      </visual>
+    </link>
+    <joint name="imu_joint" type="fixed">
+      <parent link="${parent}"/>
+      <child link="imu_link"/>
+      <!-- on the vertical through the base centre, the axis of the rotations on the spot -->
+      <origin xyz="0 0 0.1" rpy="0 0 0"/>
+    </joint>
+
+    <gazebo reference="imu_link">
+      <sensor name="base_imu" type="imu">
+        <topic>platform/imu</topic>
+        <ignition_frame_id>imu_link</ignition_frame_id>
+        <update_rate>100</update_rate>
+        <always_on>true</always_on>
+        <imu>
+          <angular_velocity>
+            <x><noise type="gaussian"><mean>0.0</mean><stddev>2e-4</stddev></noise></x>
+            <y><noise type="gaussian"><mean>0.0</mean><stddev>2e-4</stddev></noise></y>
+            <z><noise type="gaussian"><mean>0.0</mean><stddev>2e-4</stddev></noise></z>
+          </angular_velocity>
+          <linear_acceleration>
+            <x><noise type="gaussian"><mean>0.0</mean><stddev>1.7e-2</stddev></noise></x>
+            <y><noise type="gaussian"><mean>0.0</mean><stddev>1.7e-2</stddev></noise></y>
+            <z><noise type="gaussian"><mean>0.0</mean><stddev>1.7e-2</stddev></noise></z>
+          </linear_acceleration>
+        </imu>
+      </sensor>
+    </gazebo>
+  </xacro:macro>
+
+
 
   <!-- RGB-D camera on the wrist of the arm, looking along the approach direction -->
   <xacro:macro name="wrist_camera" params="parent prefix">

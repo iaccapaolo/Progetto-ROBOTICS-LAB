@@ -1,0 +1,33 @@
+# EKF of robot_localization: wheel odometry and IMU gyroscope (from localization.yaml of clearpath_control for the A200).
+# Publishes odom -> base_link in place of the wheel controller, and /platform/odom/filtered.
+ekf_node:
+  ros__parameters:
+    use_sim_time: true
+    frequency: 50.0
+    two_d_mode: true           # flat floor: z, roll and pitch are zero
+    publish_tf: true
+    odom_frame: odom
+    base_link_frame: base_link
+    world_frame: odom          # local EKF: continuous odometry, no absolute pose
+
+    # Wheels: forward and lateral velocity (zero, the base does not move sideways) and yaw rate.
+    # Only velocities: the wheel yaw, integrated, drifts with the slip and would pull against the gyroscope
+    odom0: /platform/odom
+    odom0_config: [false, false, false,
+                   false, false, false,
+                   true,  true,  false,
+                   false, false, true,
+                   false, false, false]
+    odom0_differential: false
+    odom0_queue_size: 10
+
+    # IMU: only the yaw rate of the gyroscope, as Clearpath does for the IMUs of its robots
+    imu0: /platform/imu
+    imu0_config: [false, false, false,
+                  false, false, false,
+                  false, false, false,
+                  false, false, true,
+                  false, false, false]
+    imu0_differential: false
+    imu0_queue_size: 10
+    imu0_remove_gravitational_acceleration: true
