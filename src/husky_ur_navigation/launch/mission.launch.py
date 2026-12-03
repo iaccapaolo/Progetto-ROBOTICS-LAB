@@ -3,29 +3,41 @@
 Structure of husky_navigation.launch.py (from fra2mo_navigation.launch.py of the course package ros2_fra2mo):
 the existing launch files are included, the alignment node and the coordinator are started as nodes.
 Navigation starts nav_delay seconds after the simulation, when the robot is in Gazebo and the simulation runs.
+With use_slam true the navigation builds the map while moving (phase 6); the coordinator runs only with the saved
+map, because in an unknown environment the blocked passage must be recognized with the camera.
 """
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, TimerAction
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, PythonExpression
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
 
+
 def generate_launch_description():
+    nav_dir = FindPackageShare('husky_ur_navigation')
+
     world = LaunchConfiguration('world')
     rviz = LaunchConfiguration('rviz')
     mission = LaunchConfiguration('mission')
     nav_delay = LaunchConfiguration('nav_delay')
+    use_slam = LaunchConfiguration('use_slam')
+    remove_wall = LaunchConfiguration('remove_wall')
 
     declared_arguments = [
-        DeclareLaunchArgument('world', default_value='arena', description='World: arena or wall'),
+        DeclareLaunchArgument('world', default_value='arena', description='World: arena, office or wall'),
         DeclareLaunchArgument('rviz', default_value='true', description='Start RViz'),
         DeclareLaunchArgument('mission', default_value='true',
                               description='Start the mission coordinator; false: all the nodes, steps by hand'),
         DeclareLaunchArgument('nav_delay', default_value='15.0',
                               description='Seconds between the simulation and the navigation'),
+        DeclareLaunchArgument('use_slam', default_value='false',
+                              description='Navigation without a prior map (SLAM and Nav2); false: saved map and AMCL. '
+                                          'Not named slam: nav2_bringup declares an argument slam'),
+        DeclareLaunchArgument('remove_wall', default_value='false',
+                              description='With use_slam: remove the movable wall (test of the navigation alone)'),
         DeclareLaunchArgument('goal_x', default_value='6.0', description='Final goal x in the map frame (m)'),
         DeclareLaunchArgument('goal_y', default_value='0.0', description='Final goal y in the map frame (m)'),
         DeclareLaunchArgument('goal_yaw', default_value='0.0', description='Final goal yaw in the map frame (rad)'),
@@ -43,13 +55,15 @@ def generate_launch_description():
         )],
     )
 
-    # Map, AMCL, Nav2, command relay, RViz
+    # Navigation: saved map and AMCL, or SLAM (use_slam); command relay, RViz
     navigation = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            PathJoinSubstitution([FindPackageShare('husky_ur_navigation'), 'launch', 'husky_navigation.launch.py'])),
+        PythonLaunchDescriptionSource(PathJoinSubstitution([nav_dir, 'launch', 'husky_navigation.launch.py'])),
         launch_arguments={
+            'use_slam': use_slam,
+            'world': world,
+            'remove_wall': remove_wall,
             'rviz': rviz,
-            'params_file': PathJoinSubstitution([FindPackageShare('husky_ur_navigation'), 'config', 'navigation.yaml']),
+            'params_file': PathJoinSubstitution([nav_dir, 'config', 'navigation.yaml']),
         }.items(),
     )
 
@@ -66,12 +80,13 @@ def generate_launch_description():
     coordinator = Node(
         package='husky_ur_navigation',
         executable='mission_coordinator.py',
-        parameters=[PathJoinSubstitution([FindPackageShare('husky_ur_navigation'), 'config', 'mission.yaml']),
+        parameters=[PathJoinSubstitution([nav_dir, 'config', 'mission.yaml']),
                     {'use_sim_time': True,
                      'goal_x': LaunchConfiguration('goal_x'),
                      'goal_y': LaunchConfiguration('goal_y'),
                      'goal_yaw': LaunchConfiguration('goal_yaw')}],
-        condition=IfCondition(mission),
+        # Only with the saved map: in an unknown environment the blocked passage needs the camera (phase 6)
+        condition=IfCondition(PythonExpression(["'", mission, "' == 'true' and '", use_slam, "' == 'false'"])),
         output='screen',
     )
 
