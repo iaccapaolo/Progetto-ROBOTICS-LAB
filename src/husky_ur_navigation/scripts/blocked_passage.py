@@ -12,6 +12,7 @@ import time
 from geometry_msgs.msg import PoseStamped
 from nav2_simple_commander.robot_navigator import BasicNavigator, TaskResult
 from nav_msgs.msg import OccupancyGrid
+import numpy as np
 import rclpy
 from rclpy.qos import DurabilityPolicy, QoSProfile
 
@@ -49,18 +50,24 @@ class BlockedPassageNavigator(BasicNavigator):
         return pose
 
     def free_in_map(self, x, y):
-        """True if all the map cells within map_tolerance of (x, y) are free."""
+        """For arrays of points (x, y) in the map frame: True where all the map cells within map_tolerance are
+        free. Computed on the whole map at once (NumPy), not cell by cell."""
         info = self.map.info
-        col = int((x - info.origin.position.x) / info.resolution)
-        row = int((y - info.origin.position.y) / info.resolution)
         k = math.ceil(self.param('map_tolerance') / info.resolution)
-        for r in range(row - k, row + k + 1):
-            for c in range(col - k, col + k + 1):
-                if not (0 <= r < info.height and 0 <= c < info.width):
-                    return False
-                if self.map.data[r * info.width + c] != 0:   # 100 occupied, -1 unknown
-                    return False
-        return True
+        # Cells not free (100 occupied, -1 unknown); outside the map counts as not free
+        not_free = np.asarray(self.map.data, dtype=np.int8).reshape(info.height, info.width) != 0
+        padded = np.pad(not_free, k, constant_values=True).astype(np.int32)
+        # Not-free cells in the (2k+1) x (2k+1) window around every cell, from the integral image
+        s = np.pad(padded.cumsum(axis=0).cumsum(axis=1), ((1, 0), (1, 0)))
+        w = 2 * k + 1
+        window = s[w:, w:] - s[:-w, w:] - s[w:, :-w] + s[:-w, :-w]
+
+        col = np.floor((x - info.origin.position.x) / info.resolution).astype(int)
+        row = np.floor((y - info.origin.position.y) / info.resolution).astype(int)
+        inside = (row >= 0) & (row < info.height) & (col >= 0) & (col < info.width)
+        free = np.zeros(len(x), dtype=bool)
+        free[inside] = window[row[inside], col[inside]] == 0
+        return free
 
     def check_obstacle(self):
         """Is the blockage due to an obstacle that can be removed? Its position in the map frame, or None.
@@ -72,22 +79,18 @@ class BlockedPassageNavigator(BasicNavigator):
         while self.map is None:
             rclpy.spin_once(self, timeout_sec=0.1)
         # The recovery that revealed the blockage cleared the global costmap: retry while the lidar marks it again
+        min_cells = self.param('min_cells')
         for _ in range(10):
             costmap = self.getGlobalCostmap()
             m = costmap.metadata
-            cells = []
-            for j in range(m.size_y):
-                for i in range(m.size_x):
-                    if costmap.data[j * m.size_x + i] != 254:   # LETHAL_OBSTACLE
-                        continue
-                    # Centre of the cell in the map frame
-                    x = m.origin.position.x + (i + 0.5) * m.resolution
-                    y = m.origin.position.y + (j + 0.5) * m.resolution
-                    if self.free_in_map(x, y):
-                        cells.append((x, y))
-            if len(cells) >= self.param('min_cells'):
-                return (sum(c[0] for c in cells) / len(cells),
-                        sum(c[1] for c in cells) / len(cells))
+            grid = np.asarray(costmap.data, dtype=np.uint8).reshape(m.size_y, m.size_x)
+            j, i = np.nonzero(grid == 254)   # LETHAL_OBSTACLE
+            # Centres of the cells in the map frame
+            x = m.origin.position.x + (i + 0.5) * m.resolution
+            y = m.origin.position.y + (j + 0.5) * m.resolution
+            free = self.free_in_map(x, y)
+            if np.count_nonzero(free) >= min_cells:
+                return float(x[free].mean()), float(y[free].mean())
             time.sleep(0.5)
         return None
 

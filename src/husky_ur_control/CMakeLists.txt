@@ -20,7 +20,11 @@ find_package(tf2_ros REQUIRED)
 find_package(tf2_kdl REQUIRED)
 find_package(rclcpp_action REQUIRED)
 find_package(husky_ur_interfaces REQUIRED)
-
+find_package(cv_bridge REQUIRED)
+find_package(image_geometry REQUIRED)
+find_package(tf2_eigen REQUIRED)
+find_package(pcl_conversions REQUIRED)
+find_package(PCL REQUIRED COMPONENTS common filters search segmentation features sample_consensus)
 
 # uncomment the following section in order to fill in
 # further dependencies manually.
@@ -56,7 +60,23 @@ ament_target_dependencies(aruco_grasp_node
   tf2_kdl
   husky_ur_interfaces)
 
-install(TARGETS ros2_kdl_node aruco_grasp_node
+# Markerless wall detection from the depth image, with PCL
+add_executable(wall_detector_node src/wall_detector_node.cpp)
+target_compile_features(wall_detector_node PUBLIC c_std_99 cxx_std_17)
+target_include_directories(wall_detector_node PUBLIC ${PCL_INCLUDE_DIRS})
+target_link_libraries(wall_detector_node ${PCL_LIBRARIES})
+ament_target_dependencies(wall_detector_node
+  rclcpp
+  sensor_msgs
+  geometry_msgs
+  cv_bridge
+  image_geometry
+  tf2
+  tf2_ros
+  tf2_eigen
+  pcl_conversions)
+
+install(TARGETS ros2_kdl_node aruco_grasp_node wall_detector_node
   DESTINATION lib/${PROJECT_NAME})
 
 install(DIRECTORY launch
@@ -66,6 +86,7 @@ install(DIRECTORY launch
 install(DIRECTORY config
   DESTINATION share/${PROJECT_NAME}
 )
+
 
 if(BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)

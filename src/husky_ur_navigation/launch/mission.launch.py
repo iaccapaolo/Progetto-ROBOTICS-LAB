@@ -41,6 +41,8 @@ def generate_launch_description():
         DeclareLaunchArgument('goal_x', default_value='6.0', description='Final goal x in the map frame (m)'),
         DeclareLaunchArgument('goal_y', default_value='0.0', description='Final goal y in the map frame (m)'),
         DeclareLaunchArgument('goal_yaw', default_value='0.0', description='Final goal yaw in the map frame (rad)'),
+        DeclareLaunchArgument('wall_detection', default_value='aruco',
+                              description='Source of the wall pose for the grasp: aruco or depth (markerless)'),
     ]
 
     # Simulation, arm control, ArUco detection, grasp node. In a scoped group: the arguments declared by
@@ -51,7 +53,7 @@ def generate_launch_description():
         actions=[IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
                 PathJoinSubstitution([FindPackageShare('husky_ur_control'), 'launch', 'husky_ur_kdl.launch.py'])),
-            launch_arguments={'world': world}.items(),
+            launch_arguments={'world': world, 'wall_detection': LaunchConfiguration('wall_detection')}.items(),
         )],
     )
 

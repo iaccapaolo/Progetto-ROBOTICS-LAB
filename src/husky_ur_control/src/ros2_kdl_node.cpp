@@ -442,8 +442,7 @@ class Iiwa_pub_sub : public rclcpp::Node
                                                                   joint_accelerations_cmd_, Kp_joint_, Kd_joint_);
                 }
 
-                // Update KDLrobot structure
-                robot_->update(toStdVector(joint_positions_.data),toStdVector(joint_velocities_.data));
+                // the model was already updated with this measurement at the start of the step
 
                 if(cmd_interface_ == "position"){
                     // Set joint position commands

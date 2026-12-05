@@ -61,7 +61,6 @@ void KDLRobot::update(std::vector<double> _jnt_values, std::vector<double> _jnt_
     KDL::Jacobian s_J_dot_f(n_);
     KDL::FrameVel s_Fv_f;
     KDL::JntArrayVel jntVel(jntArray_,jntVel_);
-    KDL::Twist s_J_dot_q_dot_f;
 
     // joints space
     err = dynParam_->JntToMass(jntArray_, jsim_); if(err != 0) {std::cout << strError(err);};
@@ -73,7 +72,6 @@ void KDLRobot::update(std::vector<double> _jnt_values, std::vector<double> _jnt_
     s_T_f = s_Fv_f.GetTwist();
     s_F_f = s_Fv_f.GetFrame();
     err = jacSol_->JntToJac(jntArray_, s_J_f); if(err != 0) {std::cout << strError(err);};
-    err = jntJacDotSol_->JntToJacDot(jntVel, s_J_dot_q_dot_f); if(err != 0) {std::cout << strError(err);};
     err = jntJacDotSol_->JntToJacDot(jntVel, s_J_dot_f); if(err != 0) {std::cout << strError(err);};
 
     // robot end-effector

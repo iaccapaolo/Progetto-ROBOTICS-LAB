@@ -11,7 +11,7 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
-
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, PythonExpression
 
 
 def payload_from_sdf(world_file, model_name):
@@ -103,13 +103,25 @@ def generate_launch_description():
         output='screen',
     )
 
-    # Grasp steps from the wall pose (here the ArUco marker pose), arm motions through the MoveArm action
+    # Markerless wall detection from the depth image of the wrist camera (PCL)
+    wall_detector = Node(
+        package='husky_ur_control',
+        executable='wall_detector_node',
+        parameters=[{'use_sim_time': True}],
+        remappings=[('depth_image', '/arm/camera/depth_image'),
+                    ('camera_info', '/arm/camera/camera_info')],
+        output='screen',
+    )
+    
+    # Grasp steps from the wall pose: the ArUco marker (wall_detection aruco) or the depth image (depth)
     aruco_grasp = Node(
         package='husky_ur_control',
         executable='aruco_grasp_node',
         output='screen',
         parameters=[LaunchConfiguration("params_file"), {'use_sim_time': True}],
-        remappings=[('wall_pose', '/aruco_single/pose')],
+        remappings=[('wall_pose', PythonExpression([
+            "'/aruco_single/pose' if '", LaunchConfiguration('wall_detection'),
+            "' == 'aruco' else '/wall_detector/pose'"]))],
     )
 
 
@@ -132,9 +144,16 @@ def generate_launch_description():
             choices=['trapezoidal', 'cubic'],
             description='Trajectory time-scaling profile.',
         ),
+        DeclareLaunchArgument(
+            'wall_detection',
+            default_value='aruco',
+            choices=['aruco', 'depth'],
+            description='Source of the wall pose for the grasp: ArUco marker or depth image (markerless).',
+        ),
         bringup,
         params_file_arg,
         kdl_node,
         aruco_single,      
+        wall_detector,
         aruco_grasp,
     ])

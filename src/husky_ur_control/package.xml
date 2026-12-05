@@ -21,6 +21,11 @@
   <depend>rclcpp_action</depend>
   <depend>husky_ur_interfaces</depend>
   <depend>tf2_kdl</depend>
+  <depend>cv_bridge</depend>
+  <depend>image_geometry</depend>
+  <depend>tf2_eigen</depend>
+  <depend>pcl_conversions</depend>
+  <depend>libpcl-all-dev</depend>
   
   <test_depend>ament_lint_auto</test_depend>
   <test_depend>ament_lint_common</test_depend>
