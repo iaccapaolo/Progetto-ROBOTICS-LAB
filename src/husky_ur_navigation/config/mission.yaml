@@ -9,13 +9,13 @@ mission_coordinator:
     map_tolerance: 0.15        # m, obstacle cells this close to a mapped wall are walls
     min_cells: 3               # obstacle cells needed to accept an obstacle
     # Obstacle check from the scan and the camera (unknown environment, obstacle_check: camera, set by the launch
-    # file): a segment of the scan as long as the wall face, at the place where the camera saw the wall
+    # file): a segment of the scan as long as the wall face (laser_align_node, parameters wall_length and
+    # length_tolerance), at the place where the camera saw the wall
     wall_timeout: 10.0         # s, a wall seen earlier than this no longer counts
     wall_range: 8.0            # m, largest distance between the base and the wall seen
-    wall_length: 0.40          # m, face of the wall
-    length_tolerance: 0.05     # m
     match_distance: 0.5        # m, segment of the scan and wall seen by the camera: the same object
     align_range: 2.0           # m, laser alignment from here (Basiri et al.); farther, Nav2 to a waypoint first
+    initial_scan: 6.2832       # rad turned on the spot at the start, to see all around (0: no scan)
     approach_distance: 1.5     # m, base centre from the wall at that waypoint
     # Arm poses by name: grasp point in arm_base_link, position (m) and orientation as roll, pitch, yaw (rad)
     poses:

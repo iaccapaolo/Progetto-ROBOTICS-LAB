@@ -3,7 +3,8 @@
 
 Navigation from blocked_passage.py (reach_goal.py of the course package ros2_fra2mo); the other steps are goals of the
 project actions, sent as in the client of the ROS 2 tutorial "Writing an action server and client (Python)":
-0. arm to the travel pose: wrist camera looking ahead, arm inside the footprint of the base;
+0. arm to the travel pose: wrist camera looking ahead, arm inside the footprint of the base; in an unknown
+   environment the base then turns on the spot, so that the lidar sees all around it before the first plan;
 1. navigation to the final goal with Nav2, until the passage is found blocked (obstacle outside the saved map, or,
    in an unknown environment, wall found in the scan and confirmed by the camera); in an unknown environment, with
    the wall farther than align_range, Nav2 then brings the base to a waypoint in front of it (Basiri et al.);
@@ -20,6 +21,7 @@ import time
 from action_msgs.msg import GoalStatus
 from blocked_passage import BlockedPassageNavigator
 from husky_ur_interfaces.action import AlignBase, GraspStep, MoveArm
+from nav2_simple_commander.robot_navigator import TaskResult
 import rclpy
 from rclpy.action import ActionClient
 
@@ -46,6 +48,7 @@ class MissionCoordinator(BlockedPassageNavigator):
         self.declare_parameter('step_timeout', 30.0)                # s, one arm motion or one grasp step
         self.declare_parameter('retries', 3)                        # attempts of the approach and grasp steps
         self.declare_parameter('align_range', 2.0)                  # m, farther walls: Nav2 to a waypoint first
+        self.declare_parameter('initial_scan', 2.0 * math.pi)       # rad turned on the spot at the start (0: none)
 
         self.align_client = ActionClient(self, AlignBase, '/platform/align_base')
         self.move_client = ActionClient(self, MoveArm, '/arm/move_arm')
@@ -141,6 +144,20 @@ def run(coordinator):
     if not coordinator.move_arm('travel'):
         coordinator.error('Mission failed: arm to the travel pose')
         return
+
+    # Unknown environment: the costmaps hold only what the lidar sees, and the lidar sees only the half plane in
+    # front of the base. A turn on the spot at the start shows the whole surroundings (up to 10 m) to the costmaps
+    # and to SLAM, so the first plan already knows the walls around the base instead of finding them on the way
+    scan_angle = coordinator.param('initial_scan')
+    if coordinator.param('obstacle_check') == 'camera' and scan_angle > 0.0:
+        coordinator.info(f'Initial scan: turning on the spot by {scan_angle:.2f} rad')
+        coordinator.spin(spin_dist=scan_angle, time_allowance=30)
+        while not coordinator.isTaskComplete():
+            coordinator.getFeedback()
+        if coordinator.getResult() == TaskResult.SUCCEEDED:
+            coordinator.info(f'Initial scan completed ({elapsed():.1f} s)')
+        else:
+            coordinator.warn('Initial scan not completed: navigation with what the lidar has seen')
 
     # 1. Navigation until the passage is found blocked. In an unknown environment Nav2 may give up before the
     #    camera has seen the wall (e.g. the planner fails at a corner while the map is being corrected): new goal

@@ -5,6 +5,8 @@
 // the node fits a line to the wall face in the scan and drives the base in front of the face, at the requested
 // distance and facing it (as in Basiri et al., Fig. 9: go to the point, then rotate to face the wall).
 // The goal is kept in the odom frame, so that the base reaches it also when the wall leaves the field of view.
+// At every scan, also without a goal, the node publishes on wall_segments the segments of the scan as long as the
+// wall face (Basiri et al., Sect. 3.4), for the detection of the blocked passage in blocked_passage.py.
 
 #include <algorithm>
 #include <cmath>
@@ -14,6 +16,7 @@
 #include <vector>
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/laser_scan.hpp"
+#include "geometry_msgs/msg/pose_array.hpp"
 #include "geometry_msgs/msg/twist.hpp"
 #include "tf2/exceptions.h"
 #include "tf2_ros/buffer.h"
@@ -63,6 +66,7 @@ public:
 
     // Relative topic names, remapped by the launch file (base controller now, a twist_mux input later)
     publisher_ = this->create_publisher<geometry_msgs::msg::Twist>("cmd_vel", 10);
+    segments_publisher_ = this->create_publisher<geometry_msgs::msg::PoseArray>("wall_segments", 10);
     subscription_ = this->create_subscription<sensor_msgs::msg::LaserScan>(
       "scan", 10, std::bind(&LaserAlignNode::scan_callback, this, _1));
   
@@ -128,8 +132,107 @@ private:
     RCLCPP_INFO(this->get_logger(), "Aligning the base: facing the wall, face at %.2f m", target_distance_);
   }
 
+  // Line fitted to the points of a segment (total least squares): centroid, direction (principal axis of the
+  // points), normal pointing from the base origin into the wall, length (extent of the points along the direction)
+  struct Line
+  {
+    tf2::Vector3 centre, direction, normal;
+    double length;
+  };
+
+  static Line fit_line(const std::vector<tf2::Vector3> & points)
+  {
+    Line line;
+    line.centre = tf2::Vector3(0.0, 0.0, 0.0);
+    for (const auto & p : points) {
+      line.centre += p;
+    }
+    line.centre /= static_cast<double>(points.size());
+    double sxx = 0.0, syy = 0.0, sxy = 0.0;
+    for (const auto & p : points) {
+      const tf2::Vector3 d = p - line.centre;
+      sxx += d.x() * d.x();
+      syy += d.y() * d.y();
+      sxy += d.x() * d.y();
+    }
+    const double phi = 0.5 * std::atan2(2.0 * sxy, sxx - syy);   // direction of the face
+    line.direction = tf2::Vector3(std::cos(phi), std::sin(phi), 0.0);
+    line.normal = tf2::Vector3(-std::sin(phi), std::cos(phi), 0.0);
+    if (line.normal.dot(line.centre) < 0.0) {
+      line.normal = -line.normal;
+    }
+    double low = 0.0, high = 0.0;
+    for (const auto & p : points) {
+      const double s = (p - line.centre).dot(line.direction);
+      low = std::min(low, s);
+      high = std::max(high, s);
+    }
+    line.length = high - low;
+    return line;
+  }
+
+  // Segments of the scan as long as the wall face (Basiri et al., Sect. 3.4, Fig. 9): the scan is split at rays
+  // without echo and where two consecutive points are farther than jump_distance. Published for blocked_passage.py
+  // as centre and normal (x axis, from the base into the wall) in the base frame, at the time of the scan
+  void publish_wall_segments(const sensor_msgs::msg::LaserScan & msg, const std::vector<tf2::Vector3> & points,
+                             const std::vector<bool> & valid)
+  {
+    geometry_msgs::msg::PoseArray segments;
+    segments.header.stamp = msg.header.stamp;
+    segments.header.frame_id = base_frame_;
+    std::vector<tf2::Vector3> segment;
+    const int n = points.size();
+    for (int i = 0; i <= n; ++i) {
+      const bool ends = i == n || !valid[i] ||
+        (!segment.empty() && points[i].distance(segment.back()) > jump_distance_);
+      if (ends) {
+        if (static_cast<int>(segment.size()) >= min_points_) {
+          const Line line = fit_line(segment);
+          if (std::abs(line.length - wall_length_) <= length_tolerance_) {
+            geometry_msgs::msg::Pose pose;
+            pose.position.x = line.centre.x();
+            pose.position.y = line.centre.y();
+            tf2::Quaternion facing;
+            facing.setRPY(0.0, 0.0, std::atan2(line.normal.y(), line.normal.x()));
+            pose.orientation = tf2::toMsg(facing);
+            segments.poses.push_back(pose);
+          }
+        }
+        segment.clear();
+      }
+      if (i < n && valid[i]) {
+        segment.push_back(points[i]);
+      }
+    }
+    segments_publisher_->publish(segments);
+  }
+
   void scan_callback(const sensor_msgs::msg::LaserScan & msg)
   {
+    // Pose of the lidar in the base frame (fixed joint, read once)
+    if (!lidar_found_) {
+      lidar_found_ = lookup_pose(base_frame_, msg.header.frame_id, lidar_);
+      if (!lidar_found_) {
+        return;
+      }
+    }
+
+    // Points of the scan in the base frame, computed once: polar coordinates in the lidar frame, moved by the
+    // lidar pose; valid false where the ray has no echo
+    const int n = msg.ranges.size();
+    std::vector<tf2::Vector3> points(n);
+    std::vector<bool> valid(n, false);
+    for (int i = 0; i < n; ++i) {
+      const double r = msg.ranges[i];
+      if (r > msg.range_min && r < msg.range_max) {
+        const double a = msg.angle_min + i * msg.angle_increment;
+        points[i] = lidar_ * tf2::Vector3(r * std::cos(a), r * std::sin(a), 0.0);
+        points[i].setZ(0.0);   // the scan plane: only x and y are used
+        valid[i] = true;
+      }
+    }
+    publish_wall_segments(msg, points, valid);
+
     // No goal: no command, the base is driven by Nav2 on the same topic
     if (!goal_handle_) {
       return;
@@ -140,13 +243,7 @@ private:
       return;
     }
 
-    // Pose of the lidar in the base frame (fixed joint, read once) and of the base in the odom frame (odometry)
-    if (!lidar_found_) {
-      lidar_found_ = lookup_pose(base_frame_, msg.header.frame_id, lidar_);
-      if (!lidar_found_) {
-        return;
-      }
-    }
+    // Pose of the base in the odom frame (odometry)
     tf2::Transform base;
     if (!lookup_pose(odom_frame_, base_frame_, base)) {
       stop();
@@ -154,33 +251,19 @@ private:
     }
     const tf2::Transform odom_to_base = base.inverse();   // odom coordinates -> base coordinates
 
-    // Point i of the scan in the base frame: polar coordinates in the lidar frame, moved by the lidar pose;
-    // false if the ray has no echo
-    auto point = [&](int i, tf2::Vector3 & p) {
-      const double r = msg.ranges[i];
-      if (!(r > msg.range_min && r < msg.range_max)) {
-        return false;
-      }
-      const double a = msg.angle_min + i * msg.angle_increment;
-      p = lidar_ * tf2::Vector3(r * std::cos(a), r * std::sin(a), 0.0);
-      p.setZ(0.0);   // the scan plane: only x and y are used
-      return true;
-    };
-
     // Expected wall centre in the base frame: the centre seen last (or the hint), kept in odom
     const tf2::Vector3 track = odom_to_base * wall_odom_;
 
     // Seed of the wall segment. Wall not seen yet: the closest point in the search cone in front of the base, or
-    // the point closest to the wall hint. Then: the point closest to the expected wall centre, so that the wall is followed while the base moves,
-    // instead of jumping to the edges of the door
-    const int n = msg.ranges.size();
+    // the point closest to the wall hint. Then: the point closest to the expected wall centre, so that the wall is
+    // followed while the base moves, instead of jumping to the edges of the door
     int seed = -1;
     double best = 0.0;
     for (int i = 0; i < n; ++i) {
-      tf2::Vector3 p;
-      if (!point(i, p)) {
+      if (!valid[i]) {
         continue;
       }
+      const tf2::Vector3 & p = points[i];
       double key;
       if (has_goal_ || has_hint_) {
         key = p.distance(track);
@@ -204,18 +287,16 @@ private:
     // than segment_radius from the seed (the wall is 0.40 m long: the edges of the door are not part of it)
     std::vector<tf2::Vector3> wall;
     if (seed >= 0) {
-      tf2::Vector3 first;
-      point(seed, first);
+      const tf2::Vector3 & first = points[seed];
       wall.push_back(first);
       for (int dir : {-1, 1}) {
         tf2::Vector3 prev = first;
         for (int i = seed + dir; i >= 0 && i < n; i += dir) {
-          tf2::Vector3 p;
-          if (!point(i, p) || p.distance(prev) > jump_distance_ || p.distance(first) > segment_radius_) {
+          if (!valid[i] || points[i].distance(prev) > jump_distance_ || points[i].distance(first) > segment_radius_) {
             break;
           }
-          wall.push_back(p);
-          prev = p;
+          wall.push_back(points[i]);
+          prev = points[i];
         }
       }
     }
@@ -223,37 +304,15 @@ private:
 
     double face_distance = 0.0;
     if (seen) {
-      // Line of the wall face (total least squares): centroid and principal direction of the points
-      tf2::Vector3 c(0.0, 0.0, 0.0);
-      for (const auto & p : wall) {
-        c += p;
-      }
-      c /= static_cast<double>(wall.size());
-      double sxx = 0.0, syy = 0.0, sxy = 0.0;
-      for (const auto & p : wall) {
-        const tf2::Vector3 d = p - c;
-        sxx += d.x() * d.x();
-        syy += d.y() * d.y();
-        sxy += d.x() * d.y();
-      }
-      const double phi = 0.5 * std::atan2(2.0 * sxy, sxx - syy);   // direction of the face
-      // Normal of the face, pointing from the base into the wall
-      tf2::Vector3 normal(-std::sin(phi), std::cos(phi), 0.0);
-      if (normal.dot(c) < 0.0) {
-        normal = -normal;
-      }
+      // Line of the wall face: centroid, normal pointing from the base into the wall, length of the face seen
+      const Line line = fit_line(wall);
+      tf2::Vector3 c = line.centre;
+      tf2::Vector3 normal = line.normal;
 
-      // Length of the face seen: extent of the points along the face direction. Seen only in part (an end out of
-      // the field of view of the lidar, or hidden), the centroid is not the centre of the wall and the line is
-      // pulled by the end of the wall: the face last seen whole is kept, in odom (the wall does not move)
-      const tf2::Vector3 direction(std::cos(phi), std::sin(phi), 0.0);
-      double low = 0.0, high = 0.0;
-      for (const auto & p : wall) {
-        const double s_p = (p - c).dot(direction);
-        low = std::min(low, s_p);
-        high = std::max(high, s_p);
-      }
-      const bool whole = high - low >= wall_length_ - length_tolerance_;
+      // Seen only in part (an end out of the field of view of the lidar, or hidden), the centroid is not the centre
+      // of the wall and the line is pulled by the end of the wall: the face last seen whole is kept, in odom (the
+      // wall does not move)
+      const bool whole = line.length >= wall_length_ - length_tolerance_;
       const double base_yaw = tf2::getYaw(base.getRotation());
       if (whole || !has_whole_) {
         normal_yaw_odom_ = std::atan2(normal.y(), normal.x()) + base_yaw;
@@ -424,6 +483,7 @@ private:
   std::unique_ptr<tf2_ros::Buffer> tf_buffer_;
   std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
   rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr publisher_;
+  rclcpp::Publisher<geometry_msgs::msg::PoseArray>::SharedPtr segments_publisher_;
   rclcpp::Subscription<sensor_msgs::msg::LaserScan>::SharedPtr subscription_;
   rclcpp_action::Server<AlignBase>::SharedPtr action_server_;
   std::shared_ptr<GoalHandleAlignBase> goal_handle_;   // goal being executed, null if none

@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include <Eigen/Eigenvalues>
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/image.hpp"
 #include "sensor_msgs/msg/camera_info.hpp"
@@ -169,52 +170,66 @@ private:
       pcl::copyPointCloud(*above, indices, *object);
 
       // 6. Check from afar, on the whole object: it stands on the floor (it reaches down to the cut at
-      //    min_height), its highest point is at the height of the wall, and its footprint is not larger than the
-      //    top of the wall. Footprint: oriented bounding box of the object flattened on the floor, so the check
-      //    does not depend on the yaw of the wall
+      //    min_height), its highest point is at the height of the wall, it is at least as large in the image as
+      //    the smallest face of the wall above the cut (short side x visible height) at its distance (pieces of
+      //    other objects, left by occlusions or by the image border, are smaller; points per square metre: one per
+      //    sampled pixel, at most one per VoxelGrid cell), and its footprint is not larger than the top of the wall.
+      //    The checks from the bounding box come first, the footprint only for the objects that pass them
       pcl::PointXYZ object_min, object_max;
       pcl::getMinMax3D(*object, object_min, object_max);
       const double object_top = object_max.z - floor_z;
       const double object_bottom = object_min.z - floor_z;
-      Cloud::Ptr flat(new Cloud(*object));
-      for (auto & point : flat->points) {
-        point.z = 0.0f;
-      }
-      pcl::MomentOfInertiaEstimation<pcl::PointXYZ> footprint;
-      footprint.setInputCloud(flat);
-      footprint.compute();
-      pcl::PointXYZ min_flat, max_flat, centre_flat;
-      Eigen::Matrix3f rotation_flat;
-      footprint.getOBB(min_flat, max_flat, centre_flat, rotation_flat);
-      // ... and it is at least as large in the image as the smallest face of the wall above the cut (short side x
-      // visible height) at its distance: pieces of other objects, left by occlusions or by the image border, are
-      // smaller. Points per square metre: one per sampled pixel, at most one per VoxelGrid cell
       const Eigen::Vector3d object_centre(0.5 * (object_min.x + object_max.x), 0.5 * (object_min.y + object_max.y),
         0.5 * (object_min.z + object_max.z));
       const double range = (object_centre - camera.translation()).norm();
       const double spacing = std::max(stride_ * range / camera_model_.fx(), leaf_size_);
       const double min_points_far = short_side_ * (height_ - min_height_) / (spacing * spacing);
-      const bool seen = std::abs(object_top - height_) <= size_tolerance_ &&
+      bool seen = std::abs(object_top - height_) <= size_tolerance_ &&
         object_bottom <= min_height_ + size_tolerance_ &&
-        max_flat.x - min_flat.x <= long_side_ + size_tolerance_ &&
-        max_flat.y - min_flat.y <= short_side_ + size_tolerance_ &&
         static_cast<double>(object->size()) >= min_points_far;
+      double far_yaw = 0.0;
+      if (seen) {
+        // Footprint: oriented bounding box of the object flattened on the floor, along the principal axes of its
+        // horizontal coordinates (eigenvectors of their 2 x 2 covariance), so the check does not depend on the yaw
+        // of the wall. The major axis is along the long side, as for the top
+        Eigen::Vector2f mean = Eigen::Vector2f::Zero();
+        for (const auto & point : object->points) {
+          mean += Eigen::Vector2f(point.x, point.y);
+        }
+        mean /= static_cast<float>(object->size());
+        Eigen::Matrix2f covariance = Eigen::Matrix2f::Zero();
+        for (const auto & point : object->points) {
+          const Eigen::Vector2f d = Eigen::Vector2f(point.x, point.y) - mean;
+          covariance += d * d.transpose();
+        }
+        const Eigen::SelfAdjointEigenSolver<Eigen::Matrix2f> solver(covariance);
+        const Eigen::Vector2f major = solver.eigenvectors().col(1);   // eigenvalues in increasing order
+        const Eigen::Vector2f minor(-major.y(), major.x());
+        float major_low = 0.0f, major_high = 0.0f, minor_low = 0.0f, minor_high = 0.0f;
+        for (const auto & point : object->points) {
+          const Eigen::Vector2f d = Eigen::Vector2f(point.x, point.y) - mean;
+          major_low = std::min(major_low, d.dot(major));
+          major_high = std::max(major_high, d.dot(major));
+          minor_low = std::min(minor_low, d.dot(minor));
+          minor_high = std::max(minor_high, d.dot(minor));
+        }
+        seen = major_high - major_low <= long_side_ + size_tolerance_ &&
+          minor_high - minor_low <= short_side_ + size_tolerance_;
+        far_yaw = wall_yaw(Eigen::Vector3f(major.x(), major.y(), 0.0f));
+      }
       if (seen && !far_published) {
-        // Yaw of the wall from its footprint, as for the top: x axis perpendicular to the long side
-        Eigen::Vector3f major_flat, middle_flat, minor_flat;
-        footprint.getEigenVectors(major_flat, middle_flat, minor_flat);
         geometry_msgs::msg::PoseStamped far;
         far.header.stamp = msg->header.stamp;
         far.header.frame_id = reference_frame_;
-        far.pose.position.x = 0.5 * (object_min.x + object_max.x);
-        far.pose.position.y = 0.5 * (object_min.y + object_max.y);
+        far.pose.position.x = object_centre.x();
+        far.pose.position.y = object_centre.y();
         far.pose.position.z = object_max.z;
-        far.pose.orientation = yaw_to_quaternion(wall_yaw(major_flat));
+        far.pose.orientation = yaw_to_quaternion(far_yaw);
         far_publisher_->publish(far);
         far_published = true;
         RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
           "Wall seen from afar at [%.2f, %.2f], yaw %.2f rad, %.2f m from the arm base (top at %.3f m, %zu points, "
-          "at least %.0f)", far.pose.position.x, far.pose.position.y, wall_yaw(major_flat),
+          "at least %.0f)", far.pose.position.x, far.pose.position.y, far_yaw,
           std::hypot(far.pose.position.x, far.pose.position.y), object_top, object->size(), min_points_far);
       }
 
