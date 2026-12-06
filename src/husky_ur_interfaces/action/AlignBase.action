@@ -1,5 +1,8 @@
 # Goal: distance of the wall face from the base centre, base facing the wall
 float64 target_distance  # m
+# Optional: where the wall was seen (e.g. by the camera), to find it in the scan wherever it is around the base.
+# Empty frame_id: the wall is searched in the cone in front of the base
+geometry_msgs/PointStamped wall_hint
 ---
 # Result
 bool success

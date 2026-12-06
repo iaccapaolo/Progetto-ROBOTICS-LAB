@@ -48,7 +48,11 @@ public:
     tolerance_angle_ = this->declare_parameter("tolerance_angle", 0.02);        // rad
     tolerance_normal_ = this->declare_parameter("tolerance_normal", 0.02);    // m, face distance at the end
     reposition_distance_ = this->declare_parameter("reposition_distance", 0.30);  // m, move again if drifted away
-    track_distance_ = this->declare_parameter("track_distance", 0.20);    // m, search radius around the previous wall
+    track_distance_ = this->declare_parameter("track_distance", 0.30);    // m, search radius around the previous wall
+    hint_distance_ = this->declare_parameter("hint_distance", 0.40);      // m, search radius around the wall hint
+    segment_radius_ = this->declare_parameter("segment_radius", 0.45);    // m, wall points within this of the seed
+    wall_length_ = this->declare_parameter("wall_length", 0.40);          // m, face of the wall
+    length_tolerance_ = this->declare_parameter("length_tolerance", 0.05);  // m, face seen whole
     min_points_ = this->declare_parameter("min_points", 5);               // points needed to fit the line
     lost_timeout_ = this->declare_parameter("lost_timeout", 2.0);         // s, wall not seen: the goal fails
     min_clearance_ = this->declare_parameter("min_clearance", 0.60);      // m, circumscribed radius of the footprint
@@ -107,6 +111,18 @@ private:
     goal_handle_ = goal_handle;
     target_distance_ = goal_handle->get_goal()->target_distance;
     has_goal_ = false;       // no goal until the wall is seen: search it in the cone in front of the base
+    // or around the wall hint of the goal, if any (e.g. wall seen by the camera), kept in odom
+    has_hint_ = false;
+    has_whole_ = false;
+    const auto & hint = goal_handle->get_goal()->wall_hint;
+    if (!hint.header.frame_id.empty()) {
+      tf2::Transform hint_frame;
+      if (lookup_pose(odom_frame_, hint.header.frame_id, hint_frame)) {
+        wall_odom_ = hint_frame * tf2::Vector3(hint.point.x, hint.point.y, 0.0);
+        wall_odom_.setZ(0.0);
+        has_hint_ = true;
+      }
+    }
     at_goal_ = false;
     last_seen_ = this->now();
     RCLCPP_INFO(this->get_logger(), "Aligning the base: facing the wall, face at %.2f m", target_distance_);
@@ -151,11 +167,11 @@ private:
       return true;
     };
 
-    // Expected wall centre in the base frame: the centre seen last, kept in odom
+    // Expected wall centre in the base frame: the centre seen last (or the hint), kept in odom
     const tf2::Vector3 track = odom_to_base * wall_odom_;
 
-    // Seed of the wall segment. Wall not seen yet: the closest point in the search cone in front of the base.
-    // Then: the point closest to the expected wall centre, so that the wall is followed while the base moves,
+    // Seed of the wall segment. Wall not seen yet: the closest point in the search cone in front of the base, or
+    // the point closest to the wall hint. Then: the point closest to the expected wall centre, so that the wall is followed while the base moves,
     // instead of jumping to the edges of the door
     const int n = msg.ranges.size();
     int seed = -1;
@@ -166,9 +182,9 @@ private:
         continue;
       }
       double key;
-      if (has_goal_) {
+      if (has_goal_ || has_hint_) {
         key = p.distance(track);
-        if (key > track_distance_) {
+        if (key > (has_goal_ ? track_distance_ : hint_distance_)) {
           continue;
         }
       } else {
@@ -184,7 +200,8 @@ private:
       }
     }
 
-    // Wall segment: points next to the seed, on both sides, until a jump larger than jump_distance
+    // Wall segment: points next to the seed, on both sides, until a jump larger than jump_distance or farther
+    // than segment_radius from the seed (the wall is 0.40 m long: the edges of the door are not part of it)
     std::vector<tf2::Vector3> wall;
     if (seed >= 0) {
       tf2::Vector3 first;
@@ -194,7 +211,7 @@ private:
         tf2::Vector3 prev = first;
         for (int i = seed + dir; i >= 0 && i < n; i += dir) {
           tf2::Vector3 p;
-          if (!point(i, p) || p.distance(prev) > jump_distance_) {
+          if (!point(i, p) || p.distance(prev) > jump_distance_ || p.distance(first) > segment_radius_) {
             break;
           }
           wall.push_back(p);
@@ -224,6 +241,26 @@ private:
       tf2::Vector3 normal(-std::sin(phi), std::cos(phi), 0.0);
       if (normal.dot(c) < 0.0) {
         normal = -normal;
+      }
+
+      // Length of the face seen: extent of the points along the face direction. Seen only in part (an end out of
+      // the field of view of the lidar, or hidden), the centroid is not the centre of the wall and the line is
+      // pulled by the end of the wall: the face last seen whole is kept, in odom (the wall does not move)
+      const tf2::Vector3 direction(std::cos(phi), std::sin(phi), 0.0);
+      double low = 0.0, high = 0.0;
+      for (const auto & p : wall) {
+        const double s_p = (p - c).dot(direction);
+        low = std::min(low, s_p);
+        high = std::max(high, s_p);
+      }
+      const bool whole = high - low >= wall_length_ - length_tolerance_;
+      const double base_yaw = tf2::getYaw(base.getRotation());
+      if (whole || !has_whole_) {
+        normal_yaw_odom_ = std::atan2(normal.y(), normal.x()) + base_yaw;
+        has_whole_ = whole;
+      } else {
+        c = track;
+        normal = tf2::Vector3(std::cos(normal_yaw_odom_ - base_yaw), std::sin(normal_yaw_odom_ - base_yaw), 0.0);
       }
       const double normal_yaw = std::atan2(normal.y(), normal.x());
 
@@ -365,12 +402,16 @@ private:
   double target_distance_, search_angle_, jump_distance_;
   double k_v_, k_w_, max_v_, max_w_, align_angle_;
   double tolerance_distance_, tolerance_angle_, tolerance_normal_;
-  double reposition_distance_, track_distance_, lost_timeout_, min_clearance_;
+  double reposition_distance_, track_distance_, hint_distance_, segment_radius_, lost_timeout_, min_clearance_;
+  double wall_length_, length_tolerance_;
   int min_points_;
   std::string odom_frame_, base_frame_;
 
   // Goal pose and wall centre in the odom frame, valid once the wall has been seen; phase of the control
   bool has_goal_ = false;
+  bool has_hint_ = false;
+  bool has_whole_ = false;         // the face has been seen whole: normal_yaw_odom_ and wall_odom_ are reliable
+  double normal_yaw_odom_ = 0.0;
   bool at_goal_ = false;
   tf2::Transform goal_odom_ = tf2::Transform::getIdentity();
   tf2::Vector3 wall_odom_{0.0, 0.0, 0.0};

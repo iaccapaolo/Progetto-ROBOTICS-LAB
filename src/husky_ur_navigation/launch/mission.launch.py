@@ -3,8 +3,8 @@
 Structure of husky_navigation.launch.py (from fra2mo_navigation.launch.py of the course package ros2_fra2mo):
 the existing launch files are included, the alignment node and the coordinator are started as nodes.
 Navigation starts nav_delay seconds after the simulation, when the robot is in Gazebo and the simulation runs.
-With use_slam true the navigation builds the map while moving (phase 6); the coordinator runs only with the saved
-map, because in an unknown environment the blocked passage must be recognized with the camera.
+With use_slam true the navigation builds the map while moving (phase 6); without a saved map the coordinator
+recognizes the blocked passage from the wall seen by the camera (obstacle_check camera).
 """
 
 from launch import LaunchDescription
@@ -86,9 +86,10 @@ def generate_launch_description():
                     {'use_sim_time': True,
                      'goal_x': LaunchConfiguration('goal_x'),
                      'goal_y': LaunchConfiguration('goal_y'),
-                     'goal_yaw': LaunchConfiguration('goal_yaw')}],
-        # Only with the saved map: in an unknown environment the blocked passage needs the camera (phase 6)
-        condition=IfCondition(PythonExpression(["'", mission, "' == 'true' and '", use_slam, "' == 'false'"])),
+                     'goal_yaw': LaunchConfiguration('goal_yaw'),
+                     # Saved map: obstacle outside the map; SLAM (no static map): wall seen by the camera
+                     'obstacle_check': PythonExpression(["'camera' if '", use_slam, "' == 'true' else 'map'"])}],
+        condition=IfCondition(mission),
         output='screen',
     )
 

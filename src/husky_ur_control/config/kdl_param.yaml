@@ -49,7 +49,7 @@ aruco_grasp_node:
     drop_height: 0.008
     retreat_height: 0.25
     # Deposit: point (x, y) in arm_base_link and yaw of the wall there (rad)
-    place_position: [0.35, 0.55]
+    place_position: [-0.10, 0.65]
     place_yaw: 1.5708
     # Checks: arrival at a goal, gripper on the plate, wall moved (m, rad), age of the detection (s).
     # yaw_tol is the angle of the rotation between two orientations: the yaw error for a horizontal plate

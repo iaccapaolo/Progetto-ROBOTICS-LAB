@@ -141,7 +141,7 @@
           </image>
           <clip>
             <near>0.1</near>
-            <far>5.0</far>
+            <far>10.0</far>
           </clip>
         </camera>
       </sensor>

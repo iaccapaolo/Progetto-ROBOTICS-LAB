@@ -14,7 +14,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "action/MoveArm.action"
   "action/AlignBase.action"
   "action/GraspStep.action"
-  DEPENDENCIES geometry_msgs # MoveArm.action uses geometry_msgs/Pose
+  DEPENDENCIES geometry_msgs # geometry_msgs/Pose (MoveArm), geometry_msgs/PointStamped (AlignBase)
 )
 
 if(BUILD_TESTING)

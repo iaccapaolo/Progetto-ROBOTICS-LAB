@@ -4,8 +4,10 @@ package ros2_fra2mo).
 use_slam false (default): navigation on the saved map. nav2_bringup bringup_launch.py starts map_server and AMCL
 (map -> odom) and the Nav2 servers.
 use_slam true: navigation without a prior map. husky_slam.launch.py builds the map while the base moves and publishes
-map -> odom, in place of map_server and AMCL, and nav2_bringup navigation_launch.py starts only the Nav2 servers,
-which plan on the map that grows, also through unknown space (allow_unknown of the planner).
+map -> odom, in place of map_server and AMCL, and nav2_bringup navigation_launch.py starts only the Nav2 servers.
+As in Basiri et al. (Sect. 3.3) the costmaps hold only what the lidar sees, without the map as static layer, and the
+planner may cross unknown space (allow_unknown). The map of slam_toolbox grows only while the base moves: as static
+layer it would keep the wall in the passage after the removal, done with the base standing still.
 In both cases: relay of the Nav2 commands to the base controller and RViz.
 Run it while the simulation is running (husky_ur_kdl.launch.py), then send goals with "Nav2 Goal" in RViz.
 The argument is called use_slam, not slam: bringup_launch.py declares an argument slam, evaluated as a Python boolean,
@@ -19,6 +21,7 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
+from nav2_common.launch import RewrittenYaml
 
 
 def generate_launch_description():
@@ -67,9 +70,20 @@ def generate_launch_description():
                               'rviz': 'false'}.items(),
         )],
     )
+    # Costmaps from the lidar only: static layers off; the global costmap marks and clears up to the lidar range
+    # (10 m), as far as the map of slam_toolbox would
+    slam_params = RewrittenYaml(
+        source_file=params_file,
+        param_rewrites={
+            'local_costmap.local_costmap.ros__parameters.static_layer.enabled': 'False',
+            'global_costmap.global_costmap.ros__parameters.static_layer.enabled': 'False',
+            'global_costmap.global_costmap.ros__parameters.obstacle_layer.scan.obstacle_max_range': '9.5',
+            'global_costmap.global_costmap.ros__parameters.obstacle_layer.scan.raytrace_max_range': '10.0',
+        },
+        convert_types=True)
     slam_navigation = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(PathJoinSubstitution([nav2_launch_dir, 'navigation_launch.py'])),
-        launch_arguments={'params_file': params_file, 'use_sim_time': use_sim_time}.items(),
+        launch_arguments={'params_file': slam_params, 'use_sim_time': use_sim_time}.items(),
         condition=IfCondition(use_slam),
     )
 

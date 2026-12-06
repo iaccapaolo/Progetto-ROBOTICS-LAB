@@ -1,12 +1,15 @@
 #! /usr/bin/env python3
-"""Mission coordinator: the whole wall-clearing mission, step after step (phase 5).
+"""Mission coordinator: the whole wall-clearing mission, step after step (phase 5, unknown environment in phase 6.3).
 
 Navigation from blocked_passage.py (reach_goal.py of the course package ros2_fra2mo); the other steps are goals of the
 project actions, sent as in the client of the ROS 2 tutorial "Writing an action server and client (Python)":
-1. navigation to the final goal with Nav2, until the passage is found blocked;
+0. arm to the travel pose: wrist camera looking ahead, arm inside the footprint of the base;
+1. navigation to the final goal with Nav2, until the passage is found blocked (obstacle outside the saved map, or,
+   in an unknown environment, wall found in the scan and confirmed by the camera); in an unknown environment, with
+   the wall farther than align_range, Nav2 then brings the base to a waypoint in front of it (Basiri et al.);
 2. alignment of the base in front of the wall (AlignBase, laser_align_node);
 3. arm to the observation pose (MoveArm, ros2_kdl_node);
-4. grasp sequence (GraspStep, aruco_grasp_node), then arm back to the observation pose;
+4. grasp sequence (GraspStep, aruco_grasp_node), then arm back to the travel pose;
 5. navigation to the final goal again.
 Every step has a timeout; the mission stops at the first failure and says where.
 """
@@ -42,6 +45,7 @@ class MissionCoordinator(BlockedPassageNavigator):
         self.declare_parameter('align_timeout', 60.0)               # s
         self.declare_parameter('step_timeout', 30.0)                # s, one arm motion or one grasp step
         self.declare_parameter('retries', 3)                        # attempts of the approach and grasp steps
+        self.declare_parameter('align_range', 2.0)                  # m, farther walls: Nav2 to a waypoint first
 
         self.align_client = ActionClient(self, AlignBase, '/platform/align_base')
         self.move_client = ActionClient(self, MoveArm, '/arm/move_arm')
@@ -78,9 +82,13 @@ class MissionCoordinator(BlockedPassageNavigator):
         log(f'{name}: {response.result.message} ({duration:.1f} s)')
         return success
 
-    def align(self):
+    def align(self, wall=None):
+        """Base in front of the wall; wall: where it was seen in the map frame (camera), to find it in the scan."""
         goal = AlignBase.Goal()
         goal.target_distance = self.param('target_distance')
+        if wall is not None:
+            goal.wall_hint.header.frame_id = 'map'
+            goal.wall_hint.point.x, goal.wall_hint.point.y = wall
         return self.run_action(self.align_client, goal, self.param('align_timeout'), 'Alignment')
 
     def move_arm(self, pose_name):
@@ -129,25 +137,52 @@ def run(coordinator):
     goal = coordinator.make_pose(
         coordinator.param('goal_x'), coordinator.param('goal_y'), coordinator.param('goal_yaw'))
 
-    # 1. Navigation until the passage is found blocked
-    outcome, base = coordinator.navigate(goal)
+    # 0. Arm to the travel pose: the camera looks ahead while the base moves
+    if not coordinator.move_arm('travel'):
+        coordinator.error('Mission failed: arm to the travel pose')
+        return
+
+    # 1. Navigation until the passage is found blocked. In an unknown environment Nav2 may give up before the
+    #    camera has seen the wall (e.g. the planner fails at a corner while the map is being corrected): new goal
+    for attempt in range(coordinator.param('retries')):
+        outcome, base = coordinator.navigate(goal)
+        if outcome != 'failed':
+            break
+        coordinator.warn(f'Navigation failed without a wall in sight: attempt {attempt + 2}')
     if outcome == 'reached':
         coordinator.info(f'Goal reached without obstacles in {elapsed():.1f} s')
         return
     if outcome == 'failed':
         coordinator.error('Mission failed: navigation')
         return
-    coordinator.warn('Path to the goal blocked: Nav2 started a recovery, goal canceled')
+    coordinator.warn('Path to the goal blocked: goal canceled')
     obstacle = coordinator.check_obstacle()
     if obstacle is None:
-        coordinator.error('Mission failed: no obstacle outside the map in the global costmap')
+        coordinator.error('Mission failed: no removable obstacle found')
         return
     distance = math.hypot(obstacle[0] - base[0], obstacle[1] - base[1])
     coordinator.info(f'Obstacle at ({obstacle[0]:.2f}, {obstacle[1]:.2f}) in the map frame, '
                      f'{distance:.2f} m from the base ({elapsed():.1f} s)')
 
-    # 2. Base in front of the wall
-    if not coordinator.align():
+    # In an unknown environment the base stops as soon as the scan and the camera see the wall, up to wall_range
+    # away. As in Basiri et al. the laser alignment starts within align_range of the wall (2 m in the paper);
+    # farther, Nav2 brings the base to a waypoint in front of the wall first. If it cannot (e.g. no room to turn
+    # next to a wall) the laser alignment starts from where the base is. The alignment is given the position of the
+    # wall, to find it in the scan wherever it is
+    hint = None
+    if coordinator.param('obstacle_check') == 'camera':
+        hint = obstacle
+        if distance > coordinator.param('align_range'):
+            if coordinator.go_to(coordinator.approach_pose(obstacle, base)):
+                coordinator.info(f'Base in front of the wall ({elapsed():.1f} s)')
+            else:
+                coordinator.warn('Approach with Nav2 failed: laser alignment from here')
+
+    # 2. Base in front of the wall. The lidar sees only the half plane in front of the base: turn towards the wall
+    #    first, in case a recovery of Nav2 (spin) has left it behind
+    if hint is not None:
+        coordinator.face(hint)
+    if not coordinator.align(hint):
         coordinator.error('Mission failed: alignment')
         return
 
@@ -157,14 +192,17 @@ def run(coordinator):
         return
     coordinator.info(f'Wall removed ({elapsed():.1f} s)')
 
-    # 5. The wall is no longer in the passage: clear it from the costmaps, then go to the goal again
+    # 5. The wall is no longer in the passage: clear it from the costmaps, then go to the goal again. The wall is
+    #    forgotten and Nav2 keeps its recoveries: the wall set down next to the base must not stop the navigation.
+    #    With SLAM the costmaps hold only what the lidar sees (no static layer, husky_navigation.launch.py), so the
+    #    passage is free in them as soon as the lidar sees it, although the base stood still during the removal
     coordinator.clearAllCostmaps()
-    outcome, _ = coordinator.navigate(goal)
-    if outcome != 'reached':
-        coordinator.error(f'Mission failed: final navigation ({outcome})')
+    coordinator.wall = None
+    coordinator.blockage = None
+    if not coordinator.go_to(goal):
+        coordinator.error('Mission failed: final navigation')
         return
     coordinator.info(f'Mission completed in {elapsed():.1f} s')
-
 
 def main():
     rclpy.init()

@@ -100,9 +100,10 @@
       </link>
     </model>
 
-    <!-- Wall to remove, in door C, turned by 20 degrees with respect to the door (pi/2 + 0.35) -->
+    <!-- Wall to remove, without marker (found from the depth image), in door C, turned by 20 degrees with respect
+         to the door (pi/2 + 0.35) -->
     <include>
-      <uri>model://wall</uri>
+      <uri>model://wall_plain</uri>
       <name>wall</name>
       <pose>7.0 2.0 0.175 0 0 1.92</pose>
     </include>

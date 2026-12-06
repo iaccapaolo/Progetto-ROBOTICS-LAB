@@ -1,11 +1,15 @@
 // Markerless detection of the wall from the depth image of the wrist camera, with PCL (phase 6.3).
 // Structure of the publisher/subscriber nodes of the course package ros2_package.
 //
-// Point cloud from the depth image, moved into the reference frame of the arm; down-sampled (VoxelGrid), floor
-// removed (PassThrough on the height), split into objects (Euclidean clustering). For each object, the horizontal
-// plane of its top (RANSAC) and the oriented bounding box of the top (moment of inertia) give centre, sizes and
-// direction; the object whose top is 0.40 x 0.10 m at 0.35 m above the floor is the wall. Its pose is published
-// as the ArUco one: PoseStamped in arm_base_link, at the height of the grasp plate.
+// Point cloud from the depth image, moved into the reference frame of the arm; floor removed (PassThrough on the
+// height), down-sampled (VoxelGrid), split into objects (Euclidean clustering). Two checks for each object:
+// - from afar (travel pose, camera looking ahead): the whole object stands on the floor, its highest point is at
+//   the height of the wall and its horizontal size is not above that of the wall; its position is published on
+//   wall_detector/far, to tell that the obstacle ahead is the wall;
+// - from above (observation pose): the horizontal plane of its top (RANSAC) and the oriented bounding box of the
+//   top (moment of inertia) give centre, sizes and direction; the object whose top is 0.40 x 0.10 m at 0.35 m
+//   above the floor is the wall. Its pose is published as the ArUco one: PoseStamped in arm_base_link, at the
+//   height of the grasp plate.
 
 #include <algorithm>
 #include <cmath>
@@ -39,6 +43,7 @@
 #include <pcl/sample_consensus/method_types.h>
 #include <pcl/sample_consensus/model_types.h>
 #include <pcl/features/moment_of_inertia_estimation.h>
+#include <pcl/console/print.h>
 
 using std::placeholders::_1;
 using Cloud = pcl::PointCloud<pcl::PointXYZ>;
@@ -56,7 +61,7 @@ public:
     min_height_ = this->declare_parameter("min_height", 0.20);        // m above the floor: lower points removed
     max_height_ = this->declare_parameter("max_height", 1.00);        // m above the floor
     cluster_tolerance_ = this->declare_parameter("cluster_tolerance", 0.03);  // m between points of one object
-    min_points_ = this->declare_parameter("min_points", 100);         // points of an object and of its top
+    min_points_ = this->declare_parameter("min_points", 50);          // points of an object and of its top
     plane_distance_ = this->declare_parameter("plane_distance", 0.01);  // m from the plane of the top (RANSAC)
     plane_angle_ = this->declare_parameter("plane_angle", 0.15);      // rad between the top normal and the vertical
     long_side_ = this->declare_parameter("long_side", 0.40);          // m, top of the wall
@@ -66,7 +71,10 @@ public:
 
     tf_buffer_ = std::make_unique<tf2_ros::Buffer>(this->get_clock());
     tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
-
+  
+    // PCL prints an error when RANSAC finds no top (wall seen from afar, top edge-on): the node already checks the
+    // result, so only the PCL messages that are always printed are kept
+    pcl::console::setVerbosityLevel(pcl::console::L_ALWAYS);
     // Relative topic names, remapped by the launch file to the topics of the wrist camera
     info_subscription_ = this->create_subscription<sensor_msgs::msg::CameraInfo>(
       "camera_info", 10, std::bind(&WallDetectorNode::info_callback, this, _1));
@@ -74,10 +82,13 @@ public:
     depth_subscription_ = this->create_subscription<sensor_msgs::msg::Image>(
       "depth_image", 1, std::bind(&WallDetectorNode::depth_callback, this, _1));
     pose_publisher_ = this->create_publisher<geometry_msgs::msg::PoseStamped>("wall_detector/pose", 10);
+    // Wall seen from afar: position and yaw, in the reference frame of the arm
+    far_publisher_ = this->create_publisher<geometry_msgs::msg::PoseStamped>("wall_detector/far", 10);
     // Top of the wall found, to be seen in RViz
     top_publisher_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("wall_detector/top", 10);
 
-    RCLCPP_INFO(this->get_logger(), "Wall detection from the depth image (PCL), pose on wall_detector/pose");
+    RCLCPP_INFO(this->get_logger(),
+      "Wall detection from the depth image (PCL): pose on wall_detector/pose, from afar on wall_detector/far");
   }
 
 private:
@@ -119,20 +130,22 @@ private:
     Cloud::Ptr cloud_arm(new Cloud);
     pcl::transformPointCloud(*cloud, *cloud_arm, camera.matrix().cast<float>());
 
-    // 3. One point per cell of leaf_size
-    Cloud::Ptr down(new Cloud);
-    pcl::VoxelGrid<pcl::PointXYZ> voxel;
-    voxel.setInputCloud(cloud_arm);
-    voxel.setLeafSize(leaf_size_, leaf_size_, leaf_size_);
-    voxel.filter(*down);
-
-    // 4. Floor and low points removed: only the points between min_height and max_height above the floor
-    Cloud::Ptr above(new Cloud);
+    // 3. Floor and low points removed: only the points between min_height and max_height above the floor.
+    //    Before the VoxelGrid: with the camera range of 10 m the whole cloud has too many cells of leaf_size to be
+    //    indexed (more than 2^31), the band of heights does not
+    Cloud::Ptr band(new Cloud);
     pcl::PassThrough<pcl::PointXYZ> pass;
-    pass.setInputCloud(down);
+    pass.setInputCloud(cloud_arm);
     pass.setFilterFieldName("z");
     pass.setFilterLimits(floor_z + min_height_, floor_z + max_height_);
-    pass.filter(*above);
+    pass.filter(*band);
+
+    // 4. One point per cell of leaf_size
+    Cloud::Ptr above(new Cloud);
+    pcl::VoxelGrid<pcl::PointXYZ> voxel;
+    voxel.setInputCloud(band);
+    voxel.setLeafSize(leaf_size_, leaf_size_, leaf_size_);
+    voxel.filter(*above);
     if (static_cast<int>(above->size()) < min_points_) {
       RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000, "Nothing above the floor");
       return;
@@ -150,11 +163,62 @@ private:
     clustering.setInputCloud(above);
     clustering.extract(objects);
 
+    bool far_published = false;
     for (const auto & indices : objects) {
       Cloud::Ptr object(new Cloud);
       pcl::copyPointCloud(*above, indices, *object);
 
-      // 6. Top of the object: the horizontal plane (normal within plane_angle of the vertical), with RANSAC
+      // 6. Check from afar, on the whole object: it stands on the floor (it reaches down to the cut at
+      //    min_height), its highest point is at the height of the wall, and its footprint is not larger than the
+      //    top of the wall. Footprint: oriented bounding box of the object flattened on the floor, so the check
+      //    does not depend on the yaw of the wall
+      pcl::PointXYZ object_min, object_max;
+      pcl::getMinMax3D(*object, object_min, object_max);
+      const double object_top = object_max.z - floor_z;
+      const double object_bottom = object_min.z - floor_z;
+      Cloud::Ptr flat(new Cloud(*object));
+      for (auto & point : flat->points) {
+        point.z = 0.0f;
+      }
+      pcl::MomentOfInertiaEstimation<pcl::PointXYZ> footprint;
+      footprint.setInputCloud(flat);
+      footprint.compute();
+      pcl::PointXYZ min_flat, max_flat, centre_flat;
+      Eigen::Matrix3f rotation_flat;
+      footprint.getOBB(min_flat, max_flat, centre_flat, rotation_flat);
+      // ... and it is at least as large in the image as the smallest face of the wall above the cut (short side x
+      // visible height) at its distance: pieces of other objects, left by occlusions or by the image border, are
+      // smaller. Points per square metre: one per sampled pixel, at most one per VoxelGrid cell
+      const Eigen::Vector3d object_centre(0.5 * (object_min.x + object_max.x), 0.5 * (object_min.y + object_max.y),
+        0.5 * (object_min.z + object_max.z));
+      const double range = (object_centre - camera.translation()).norm();
+      const double spacing = std::max(stride_ * range / camera_model_.fx(), leaf_size_);
+      const double min_points_far = short_side_ * (height_ - min_height_) / (spacing * spacing);
+      const bool seen = std::abs(object_top - height_) <= size_tolerance_ &&
+        object_bottom <= min_height_ + size_tolerance_ &&
+        max_flat.x - min_flat.x <= long_side_ + size_tolerance_ &&
+        max_flat.y - min_flat.y <= short_side_ + size_tolerance_ &&
+        static_cast<double>(object->size()) >= min_points_far;
+      if (seen && !far_published) {
+        // Yaw of the wall from its footprint, as for the top: x axis perpendicular to the long side
+        Eigen::Vector3f major_flat, middle_flat, minor_flat;
+        footprint.getEigenVectors(major_flat, middle_flat, minor_flat);
+        geometry_msgs::msg::PoseStamped far;
+        far.header.stamp = msg->header.stamp;
+        far.header.frame_id = reference_frame_;
+        far.pose.position.x = 0.5 * (object_min.x + object_max.x);
+        far.pose.position.y = 0.5 * (object_min.y + object_max.y);
+        far.pose.position.z = object_max.z;
+        far.pose.orientation = yaw_to_quaternion(wall_yaw(major_flat));
+        far_publisher_->publish(far);
+        far_published = true;
+        RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
+          "Wall seen from afar at [%.2f, %.2f], yaw %.2f rad, %.2f m from the arm base (top at %.3f m, %zu points, "
+          "at least %.0f)", far.pose.position.x, far.pose.position.y, wall_yaw(major_flat),
+          std::hypot(far.pose.position.x, far.pose.position.y), object_top, object->size(), min_points_far);
+      }
+
+      // 7. Top of the object: the horizontal plane (normal within plane_angle of the vertical), with RANSAC
       pcl::SACSegmentation<pcl::PointXYZ> ransac;
       ransac.setOptimizeCoefficients(true);
       ransac.setModelType(pcl::SACMODEL_PERPENDICULAR_PLANE);
@@ -172,7 +236,7 @@ private:
       Cloud::Ptr top(new Cloud);
       pcl::copyPointCloud(*object, top_indices, *top);
 
-      // 7. Oriented bounding box of the top: x axis along the major eigenvector, y along the middle one
+      // 8. Oriented bounding box of the top: x axis along the major eigenvector, y along the middle one
       pcl::MomentOfInertiaEstimation<pcl::PointXYZ> moment;
       moment.setInputCloud(top);
       moment.compute();
@@ -184,29 +248,26 @@ private:
       const double length = max_obb.x - min_obb.x;
       const double width = max_obb.y - min_obb.y;
 
-      // 8. Height of the top: its highest point, the grasp plate
+      // 9. Height of the top: its highest point, the grasp plate
       pcl::PointXYZ min_pt, max_pt;
       pcl::getMinMax3D(*top, min_pt, max_pt);
       const double height = max_pt.z - floor_z;
 
-      // 9. Is it the wall? Top of long_side x short_side at height above the floor
+      // 10. Is it the wall? Top of long_side x short_side at height above the floor
       if (std::abs(length - long_side_) > size_tolerance_ || std::abs(width - short_side_) > size_tolerance_ ||
         std::abs(height - height_) > size_tolerance_)
       {
-        RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
-          "Object with a top of %.3f x %.3f m at %.3f m: not the wall, or seen only in part", length, width, height);
+        // From afar the top is seen nearly edge-on: it is the wall, but its top cannot be measured
+        if (!seen) {
+          RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
+            "Object with a top of %.3f x %.3f m at %.3f m: not the wall, or seen only in part",
+            length, width, height);
+        }
         continue;
       }
 
-      // Yaw of the x axis of the wall, perpendicular to the long side (major eigenvector); a rectangle is the same
-      // turned by pi, so the yaw is brought into (-pi/2, pi/2]
-      double yaw = std::atan2(major.y(), major.x()) - M_PI / 2.0;
-      yaw = std::atan2(std::sin(yaw), std::cos(yaw));
-      if (yaw > M_PI / 2.0) {
-        yaw -= M_PI;
-      } else if (yaw <= -M_PI / 2.0) {
-        yaw += M_PI;
-      }
+      // Yaw of the wall from the major eigenvector of the top
+      const double yaw = wall_yaw(major);
 
       geometry_msgs::msg::PoseStamped pose;
       pose.header.stamp = msg->header.stamp;
@@ -214,12 +275,7 @@ private:
       pose.pose.position.x = centre.x;
       pose.pose.position.y = centre.y;
       pose.pose.position.z = max_pt.z;
-      tf2::Quaternion q;
-      q.setRPY(0.0, 0.0, yaw);
-      pose.pose.orientation.x = q.x();
-      pose.pose.orientation.y = q.y();
-      pose.pose.orientation.z = q.z();
-      pose.pose.orientation.w = q.w();
+      pose.pose.orientation = yaw_to_quaternion(yaw);
       pose_publisher_->publish(pose);
 
       sensor_msgs::msg::PointCloud2 top_msg;
@@ -232,6 +288,32 @@ private:
         centre.x, centre.y, max_pt.z, yaw, length, width, height, objects.size(), top->size());
       return;   // one wall: the first object that passes the check
     }
+  }
+
+  // Yaw of the x axis of the wall, perpendicular to the long side (major eigenvector of the top or of the
+  // footprint); a rectangle is the same turned by pi, so the yaw is brought into (-pi/2, pi/2]
+  static double wall_yaw(const Eigen::Vector3f & major)
+  {
+    double yaw = std::atan2(major.y(), major.x()) - M_PI / 2.0;
+    yaw = std::atan2(std::sin(yaw), std::cos(yaw));
+    if (yaw > M_PI / 2.0) {
+      yaw -= M_PI;
+    } else if (yaw <= -M_PI / 2.0) {
+      yaw += M_PI;
+    }
+    return yaw;
+  }
+
+  static geometry_msgs::msg::Quaternion yaw_to_quaternion(double yaw)
+  {
+    tf2::Quaternion q;
+    q.setRPY(0.0, 0.0, yaw);
+    geometry_msgs::msg::Quaternion msg;
+    msg.x = q.x();
+    msg.y = q.y();
+    msg.z = q.z();
+    msg.w = q.w();
+    return msg;
   }
 
   // Pose of `child` in `parent` from TF; false, with a warning, if it is not available
@@ -260,6 +342,7 @@ private:
   rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr info_subscription_;
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr depth_subscription_;
   rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr pose_publisher_;
+  rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr far_publisher_;
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr top_publisher_;
 };
 
