@@ -1,14 +1,14 @@
 // Markerless detection of the wall from the depth image of the wrist camera, with PCL (phase 6.3).
 // Structure of the publisher/subscriber nodes of the course package ros2_package.
 //
-// Point cloud from the depth image, moved into the reference frame of the arm; floor removed (PassThrough on the
-// height), down-sampled (VoxelGrid), split into objects (Euclidean clustering). Two checks for each object:
+// Point cloud from the depth image, moved into the reference frame of the arm, floor removed (band of heights),
+// down-sampled (VoxelGrid), split into objects (Euclidean clustering). Two checks for each object:
 // - from afar (travel pose, camera looking ahead): the whole object stands on the floor, its highest point is at
 //   the height of the wall and its horizontal size is not above that of the wall; its position is published on
 //   wall_detector/far, to tell that the obstacle ahead is the wall;
 // - from above (observation pose): the horizontal plane of its top (RANSAC) and the oriented bounding box of the
-//   top (moment of inertia) give centre, sizes and direction; the object whose top is 0.40 x 0.10 m at 0.35 m
-//   above the floor is the wall. Its pose is published as the ArUco one: PoseStamped in arm_base_link, at the
+//   top (principal axes of its horizontal coordinates) give centre, sizes and direction; the object whose top is
+//   0.40 x 0.10 m at 0.35 m above the floor is the wall. Its pose is published as the ArUco one: PoseStamped in arm_base_link, at the
 //   height of the grasp plate.
 
 #include <algorithm>
@@ -35,15 +35,12 @@
 #include <pcl/point_cloud.h>
 #include <pcl/point_types.h>
 #include <pcl/common/common.h>
-#include <pcl/common/transforms.h>
 #include <pcl/filters/voxel_grid.h>
-#include <pcl/filters/passthrough.h>
 #include <pcl/search/kdtree.h>
 #include <pcl/segmentation/extract_clusters.h>
 #include <pcl/segmentation/sac_segmentation.h>
 #include <pcl/sample_consensus/method_types.h>
 #include <pcl/sample_consensus/model_types.h>
-#include <pcl/features/moment_of_inertia_estimation.h>
 #include <pcl/console/print.h>
 
 using std::placeholders::_1;
@@ -93,11 +90,69 @@ public:
   }
 
 private:
-  // Intrinsic parameters of the camera (pinhole model), from camera_info
+  // Ray of a sampled pixel in the optical frame (z = 1): the point of the pixel is the ray scaled by its depth
+  struct PixelRay
+  {
+    int u, v;
+    float x, y, z;
+  };
+
+  // Intrinsic parameters of the camera (pinhole model), from camera_info. They do not change: the rays of the
+  // sampled pixels are computed once, not at every image
   void info_callback(const sensor_msgs::msg::CameraInfo & msg)
   {
-    camera_model_.fromCameraInfo(msg);
+    if (camera_ready_) {
+      return;
+    }
+    image_geometry::PinholeCameraModel camera_model;
+    camera_model.fromCameraInfo(msg);
+    fx_ = camera_model.fx();
+    for (int v = 0; v < static_cast<int>(msg.height); v += stride_) {
+      for (int u = 0; u < static_cast<int>(msg.width); u += stride_) {
+        const cv::Point3d ray = camera_model.projectPixelTo3dRay(cv::Point2d(u, v));
+        rays_.push_back({u, v, static_cast<float>(ray.x), static_cast<float>(ray.y), static_cast<float>(ray.z)});
+      }
+    }
     camera_ready_ = true;
+  }
+
+  // Oriented bounding box of a cloud seen from above, along the principal axes of its horizontal coordinates
+  // (eigenvectors of their 2 x 2 covariance): the major axis is along the long side. Used for the footprint of an
+  // object (flattened on the floor) and for the top of the wall (a horizontal plane)
+  struct Box
+  {
+    Eigen::Vector2f centre, major;
+    float length, width;
+  };
+
+  static Box horizontal_box(const Cloud & cloud)
+  {
+    Eigen::Vector2f mean = Eigen::Vector2f::Zero();
+    for (const auto & point : cloud.points) {
+      mean += Eigen::Vector2f(point.x, point.y);
+    }
+    mean /= static_cast<float>(cloud.size());
+    Eigen::Matrix2f covariance = Eigen::Matrix2f::Zero();
+    for (const auto & point : cloud.points) {
+      const Eigen::Vector2f d = Eigen::Vector2f(point.x, point.y) - mean;
+      covariance += d * d.transpose();
+    }
+    const Eigen::SelfAdjointEigenSolver<Eigen::Matrix2f> solver(covariance);
+    Box box;
+    box.major = solver.eigenvectors().col(1);   // eigenvalues in increasing order
+    const Eigen::Vector2f minor(-box.major.y(), box.major.x());
+    float major_low = 0.0f, major_high = 0.0f, minor_low = 0.0f, minor_high = 0.0f;
+    for (const auto & point : cloud.points) {
+      const Eigen::Vector2f d = Eigen::Vector2f(point.x, point.y) - mean;
+      major_low = std::min(major_low, d.dot(box.major));
+      major_high = std::max(major_high, d.dot(box.major));
+      minor_low = std::min(minor_low, d.dot(minor));
+      minor_high = std::max(minor_high, d.dot(minor));
+    }
+    box.length = major_high - major_low;
+    box.width = minor_high - minor_low;
+    box.centre = mean + 0.5f * (major_low + major_high) * box.major + 0.5f * (minor_low + minor_high) * minor;
+    return box;
   }
 
   void depth_callback(const sensor_msgs::msg::Image::ConstSharedPtr & msg)
@@ -114,32 +169,30 @@ private:
     }
     const double floor_z = floor.translation().z();
 
-    // 1. Point cloud in the optical frame: the ray of each pixel (z = 1) scaled by its depth
+    // 1-3. Point cloud in the reference frame of the arm, in one pass: the ray of each sampled pixel scaled by its
+    //      depth (optical frame), moved by the camera pose, kept only between min_height and max_height above the
+    //      floor (floor and low points removed). The band is cut before the VoxelGrid: with the camera range of 10 m
+    //      the whole cloud has too many cells of leaf_size to be indexed (more than 2^31), the band does not.
+    //      Plain float operations, not Eigen: the package is built without optimisations, and Eigen products
+    //      for each of the many pixels of an image are then slow enough to delay the wall pose
     cv_bridge::CvImageConstPtr depth = cv_bridge::toCvShare(msg, "32FC1");
-    Cloud::Ptr cloud(new Cloud);
-    for (int v = 0; v < depth->image.rows; v += stride_) {
-      for (int u = 0; u < depth->image.cols; u += stride_) {
-        const float d = depth->image.at<float>(v, u);
-        if (std::isfinite(d) && d > 0.0f) {
-          const cv::Point3d ray = camera_model_.projectPixelTo3dRay(cv::Point2d(u, v));
-          cloud->push_back(pcl::PointXYZ(ray.x * d, ray.y * d, d));
+    const Eigen::Matrix3f r = camera.linear().cast<float>();
+    const Eigen::Vector3f t = camera.translation().cast<float>();
+    const float r00 = r(0, 0), r01 = r(0, 1), r02 = r(0, 2), r10 = r(1, 0), r11 = r(1, 1), r12 = r(1, 2);
+    const float r20 = r(2, 0), r21 = r(2, 1), r22 = r(2, 2), tx = t.x(), ty = t.y(), tz = t.z();
+    const float z_low = floor_z + min_height_;
+    const float z_high = floor_z + max_height_;
+    Cloud::Ptr band(new Cloud);
+    for (const auto & ray : rays_) {
+      const float d = depth->image.ptr<float>(ray.v)[ray.u];
+      if (std::isfinite(d) && d > 0.0f) {
+        const float x = ray.x * d, y = ray.y * d, z = ray.z * d;
+        const float pz = r20 * x + r21 * y + r22 * z + tz;
+        if (pz >= z_low && pz <= z_high) {
+          band->push_back(pcl::PointXYZ(r00 * x + r01 * y + r02 * z + tx, r10 * x + r11 * y + r12 * z + ty, pz));
         }
       }
     }
-
-    // 2. Into the reference frame of the arm
-    Cloud::Ptr cloud_arm(new Cloud);
-    pcl::transformPointCloud(*cloud, *cloud_arm, camera.matrix().cast<float>());
-
-    // 3. Floor and low points removed: only the points between min_height and max_height above the floor.
-    //    Before the VoxelGrid: with the camera range of 10 m the whole cloud has too many cells of leaf_size to be
-    //    indexed (more than 2^31), the band of heights does not
-    Cloud::Ptr band(new Cloud);
-    pcl::PassThrough<pcl::PointXYZ> pass;
-    pass.setInputCloud(cloud_arm);
-    pass.setFilterFieldName("z");
-    pass.setFilterLimits(floor_z + min_height_, floor_z + max_height_);
-    pass.filter(*band);
 
     // 4. One point per cell of leaf_size
     Cloud::Ptr above(new Cloud);
@@ -182,40 +235,18 @@ private:
       const Eigen::Vector3d object_centre(0.5 * (object_min.x + object_max.x), 0.5 * (object_min.y + object_max.y),
         0.5 * (object_min.z + object_max.z));
       const double range = (object_centre - camera.translation()).norm();
-      const double spacing = std::max(stride_ * range / camera_model_.fx(), leaf_size_);
+      const double spacing = std::max(stride_ * range / fx_, leaf_size_);
       const double min_points_far = short_side_ * (height_ - min_height_) / (spacing * spacing);
       bool seen = std::abs(object_top - height_) <= size_tolerance_ &&
         object_bottom <= min_height_ + size_tolerance_ &&
         static_cast<double>(object->size()) >= min_points_far;
       double far_yaw = 0.0;
       if (seen) {
-        // Footprint: oriented bounding box of the object flattened on the floor, along the principal axes of its
-        // horizontal coordinates (eigenvectors of their 2 x 2 covariance), so the check does not depend on the yaw
-        // of the wall. The major axis is along the long side, as for the top
-        Eigen::Vector2f mean = Eigen::Vector2f::Zero();
-        for (const auto & point : object->points) {
-          mean += Eigen::Vector2f(point.x, point.y);
-        }
-        mean /= static_cast<float>(object->size());
-        Eigen::Matrix2f covariance = Eigen::Matrix2f::Zero();
-        for (const auto & point : object->points) {
-          const Eigen::Vector2f d = Eigen::Vector2f(point.x, point.y) - mean;
-          covariance += d * d.transpose();
-        }
-        const Eigen::SelfAdjointEigenSolver<Eigen::Matrix2f> solver(covariance);
-        const Eigen::Vector2f major = solver.eigenvectors().col(1);   // eigenvalues in increasing order
-        const Eigen::Vector2f minor(-major.y(), major.x());
-        float major_low = 0.0f, major_high = 0.0f, minor_low = 0.0f, minor_high = 0.0f;
-        for (const auto & point : object->points) {
-          const Eigen::Vector2f d = Eigen::Vector2f(point.x, point.y) - mean;
-          major_low = std::min(major_low, d.dot(major));
-          major_high = std::max(major_high, d.dot(major));
-          minor_low = std::min(minor_low, d.dot(minor));
-          minor_high = std::max(minor_high, d.dot(minor));
-        }
-        seen = major_high - major_low <= long_side_ + size_tolerance_ &&
-          minor_high - minor_low <= short_side_ + size_tolerance_;
-        far_yaw = wall_yaw(Eigen::Vector3f(major.x(), major.y(), 0.0f));
+        // Footprint: oriented bounding box of the object flattened on the floor, so the check does not depend on the
+        // yaw of the wall
+        const Box footprint = horizontal_box(*object);
+        seen = footprint.length <= long_side_ + size_tolerance_ && footprint.width <= short_side_ + size_tolerance_;
+        far_yaw = wall_yaw(footprint.major);
       }
       if (seen && !far_published) {
         geometry_msgs::msg::PoseStamped far;
@@ -251,17 +282,10 @@ private:
       Cloud::Ptr top(new Cloud);
       pcl::copyPointCloud(*object, top_indices, *top);
 
-      // 8. Oriented bounding box of the top: x axis along the major eigenvector, y along the middle one
-      pcl::MomentOfInertiaEstimation<pcl::PointXYZ> moment;
-      moment.setInputCloud(top);
-      moment.compute();
-      pcl::PointXYZ min_obb, max_obb, centre;
-      Eigen::Matrix3f rotation;
-      moment.getOBB(min_obb, max_obb, centre, rotation);
-      Eigen::Vector3f major, middle, minor;
-      moment.getEigenVectors(major, middle, minor);
-      const double length = max_obb.x - min_obb.x;
-      const double width = max_obb.y - min_obb.y;
+      // 8. Oriented bounding box of the top: centre, sides, direction of the long side
+      const Box box = horizontal_box(*top);
+      const double length = box.length;
+      const double width = box.width;
 
       // 9. Height of the top: its highest point, the grasp plate
       pcl::PointXYZ min_pt, max_pt;
@@ -281,14 +305,14 @@ private:
         continue;
       }
 
-      // Yaw of the wall from the major eigenvector of the top
-      const double yaw = wall_yaw(major);
+      // Yaw of the wall from the long side of the top
+      const double yaw = wall_yaw(box.major);
 
       geometry_msgs::msg::PoseStamped pose;
       pose.header.stamp = msg->header.stamp;
       pose.header.frame_id = reference_frame_;
-      pose.pose.position.x = centre.x;
-      pose.pose.position.y = centre.y;
+      pose.pose.position.x = box.centre.x();
+      pose.pose.position.y = box.centre.y();
       pose.pose.position.z = max_pt.z;
       pose.pose.orientation = yaw_to_quaternion(yaw);
       pose_publisher_->publish(pose);
@@ -300,14 +324,14 @@ private:
 
       RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
         "Wall at [%.4f, %.4f, %.4f], yaw %.3f rad, top %.3f x %.3f m at %.3f m (%zu objects, %zu top points)",
-        centre.x, centre.y, max_pt.z, yaw, length, width, height, objects.size(), top->size());
+        box.centre.x(), box.centre.y(), max_pt.z, yaw, length, width, height, objects.size(), top->size());
       return;   // one wall: the first object that passes the check
     }
   }
 
-  // Yaw of the x axis of the wall, perpendicular to the long side (major eigenvector of the top or of the
+  // Yaw of the x axis of the wall, perpendicular to the long side (major axis of the top or of the
   // footprint); a rectangle is the same turned by pi, so the yaw is brought into (-pi/2, pi/2]
-  static double wall_yaw(const Eigen::Vector3f & major)
+  static double wall_yaw(const Eigen::Vector2f & major)
   {
     double yaw = std::atan2(major.y(), major.x()) - M_PI / 2.0;
     yaw = std::atan2(std::sin(yaw), std::cos(yaw));
@@ -349,7 +373,8 @@ private:
   double leaf_size_, min_height_, max_height_, cluster_tolerance_;
   double plane_distance_, plane_angle_, long_side_, short_side_, height_, size_tolerance_;
 
-  image_geometry::PinholeCameraModel camera_model_;
+  std::vector<PixelRay> rays_;       // rays of the sampled pixels, from camera_info
+  double fx_ = 0.0;                  // focal length in pixels
   bool camera_ready_ = false;
 
   std::unique_ptr<tf2_ros::Buffer> tf_buffer_;

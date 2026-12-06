@@ -22,6 +22,10 @@ mission_coordinator:
       observation:             # camera above the marker, 40 cm above the wall
         position: [0.62, 0.0, 0.40]
         rpy: [0.0, 3.14159265, 0.0]
-      travel:                  # while the base moves: camera looking ahead, 20 degrees down, to see the wall from afar
-        position: [0.25, 0.0, 0.45]
+      # while the base moves: camera looking ahead, 20 degrees down, to see the wall from afar; grasp point at the
+      # front edge of the base. 20 cm to the left, on the side of the deposit: with y = 0 the wrist centre is almost
+      # on the axis of the shoulder joint (shoulder singularity) and the straight line from the deposit to this
+      # pose crosses it (the CLIK diverges)
+      travel:
+        position: [0.25, 0.20, 0.45]
         rpy: [0.0, 1.92079633, 0.0]

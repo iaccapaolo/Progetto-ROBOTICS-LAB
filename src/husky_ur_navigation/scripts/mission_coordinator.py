@@ -19,21 +19,10 @@ import math
 import time
 
 from action_msgs.msg import GoalStatus
-from blocked_passage import BlockedPassageNavigator
+from blocked_passage import BlockedPassageNavigator, quaternion_from_rpy
 from husky_ur_interfaces.action import AlignBase, GraspStep, MoveArm
-from nav2_simple_commander.robot_navigator import TaskResult
 import rclpy
 from rclpy.action import ActionClient
-
-def quaternion_from_rpy(roll, pitch, yaw):
-    """Quaternion (x, y, z, w) of R = Rz(yaw) Ry(pitch) Rx(roll), the convention of setRPY in tf2 and of RPY in KDL."""
-    cr, sr = math.cos(roll / 2.0), math.sin(roll / 2.0)
-    cp, sp = math.cos(pitch / 2.0), math.sin(pitch / 2.0)
-    cy, sy = math.cos(yaw / 2.0), math.sin(yaw / 2.0)
-    return (sr * cp * cy - cr * sp * sy,
-            cr * sp * cy + sr * cp * sy,
-            cr * cp * sy - sr * sp * cy,
-            cr * cp * cy + sr * sp * sy)
 
 class MissionCoordinator(BlockedPassageNavigator):
 
@@ -150,11 +139,7 @@ def run(coordinator):
     # and to SLAM, so the first plan already knows the walls around the base instead of finding them on the way
     scan_angle = coordinator.param('initial_scan')
     if coordinator.param('obstacle_check') == 'camera' and scan_angle > 0.0:
-        coordinator.info(f'Initial scan: turning on the spot by {scan_angle:.2f} rad')
-        coordinator.spin(spin_dist=scan_angle, time_allowance=30)
-        while not coordinator.isTaskComplete():
-            coordinator.getFeedback()
-        if coordinator.getResult() == TaskResult.SUCCEEDED:
+        if coordinator.scan_around(scan_angle):
             coordinator.info(f'Initial scan completed ({elapsed():.1f} s)')
         else:
             coordinator.warn('Initial scan not completed: navigation with what the lidar has seen')

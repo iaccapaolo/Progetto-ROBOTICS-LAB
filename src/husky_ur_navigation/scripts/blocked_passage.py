@@ -32,6 +32,17 @@ def yaw_of(q):
     return math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
 
 
+def quaternion_from_rpy(roll, pitch, yaw):
+    """Quaternion (x, y, z, w) of R = Rz(yaw) Ry(pitch) Rx(roll), the convention of setRPY in tf2 and of RPY in KDL."""
+    cr, sr = math.cos(roll / 2.0), math.sin(roll / 2.0)
+    cp, sp = math.cos(pitch / 2.0), math.sin(pitch / 2.0)
+    cy, sy = math.cos(yaw / 2.0), math.sin(yaw / 2.0)
+    return (sr * cp * cy - cr * sp * sy,
+            cr * sp * cy + sr * cp * sy,
+            cr * cp * sy - sr * sp * cy,
+            cr * cp * cy + sr * sp * sy)
+
+
 class BlockedPassageNavigator(BasicNavigator):
 
     def __init__(self, node_name='blocked_passage_navigator'):
@@ -54,7 +65,10 @@ class BlockedPassageNavigator(BasicNavigator):
         map_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(OccupancyGrid, '/map', self.map_callback, map_qos)
 
-        # Wall seen from afar by the camera: position and yaw in the map frame, time it was seen
+        # Wall seen from afar by the camera: the last message, the time of its image once in the map frame, and the
+        # wall as position and yaw in the map frame with the time it was seen
+        self.wall_msg = None
+        self.wall_stamp = None
         self.wall = None
         # Wall that blocks the passage: position and yaw of its normal in the map frame (from the scan when it was
         # found there, else from the camera)
@@ -72,19 +86,47 @@ class BlockedPassageNavigator(BasicNavigator):
     def map_callback(self, msg):
         self.map = msg
 
+    def to_map(self, header):
+        """Transform from the frame of a stamped message to the map frame, at the time of the message: the pose of
+        that frame at that time comes from the odometry (odom as fixed frame), the correction of SLAM (map -> odom)
+        is the latest one. slam_toolbox publishes it with a delay, and a lookup of map at the time of the message
+        would need an extrapolation into the future. Raises TransformException if not available."""
+        return self.tf_buffer.lookup_transform_full(
+            'map', Time(), header.frame_id, Time.from_msg(header.stamp), 'odom')
+
     def wall_callback(self, msg):
+        self.wall_msg = msg
+
+    def pending_to_map(self, msg, done_stamp, what):
+        """Transform to the map frame (to_map) of the last message of a topic, if it is new (stamp not done_stamp);
+        None if there is nothing new or the transform is not available yet. Called in the loop of navigate, not in
+        the callbacks: the odometry of the time of the message may arrive a few milliseconds after it, and the TF
+        listener of this node receives it only between two callbacks, so the message is tried again at the next
+        loop. A warning only if a message stays without transform for more than 0.5 s: the detection would never
+        happen."""
+        if msg is None or msg.header.stamp == done_stamp:
+            return None
+        try:
+            return self.to_map(msg.header)
+        except TransformException as e:
+            age = (self.get_clock().now() - Time.from_msg(msg.header.stamp)).nanoseconds / 1e9
+            if age > 0.5:
+                self.get_logger().warn(f'{what} skipped: {e}', throttle_duration_sec=2.0)
+            return None
+
+    def update_wall(self):
         """Wall seen by the camera: its position and yaw in the map frame, with the pose of the arm at the time of
         the image, so they stay valid while the base moves or turns."""
-        try:
-            transform = self.tf_buffer.lookup_transform('map', msg.header.frame_id, Time.from_msg(msg.header.stamp))
-        except TransformException:
-            return    # transform at that time not available yet: the next image will do
-        pose = do_transform_pose(msg.pose, transform)
+        transform = self.pending_to_map(self.wall_msg, self.wall_stamp, 'Wall seen by the camera')
+        if transform is None:
+            return
+        pose = do_transform_pose(self.wall_msg.pose, transform)
         yaw = yaw_of(pose.orientation)
         x, y = pose.position.x, pose.position.y
         if self.wall is None or math.hypot(x - self.wall[0], y - self.wall[1]) > 0.5:
             self.info(f'Wall seen by the camera at ({x:.2f}, {y:.2f}), yaw {yaw:.2f} rad, in the map frame')
         self.wall = (x, y, yaw, self.get_clock().now())
+        self.wall_stamp = self.wall_msg.header.stamp
 
     def param(self, name):
         return self.get_parameter(name).value
@@ -95,8 +137,8 @@ class BlockedPassageNavigator(BasicNavigator):
         pose.header.stamp = self.get_clock().now().to_msg()
         pose.pose.position.x = x
         pose.pose.position.y = y
-        pose.pose.orientation.z = math.sin(yaw / 2.0)
-        pose.pose.orientation.w = math.cos(yaw / 2.0)
+        q = pose.pose.orientation
+        q.x, q.y, q.z, q.w = quaternion_from_rpy(0.0, 0.0, yaw)
         return pose
 
     def segments_callback(self, msg):
@@ -104,22 +146,10 @@ class BlockedPassageNavigator(BasicNavigator):
 
     def update_segments(self):
         """Segments of the last scan as long as the wall face, from the base frame at the time of the scan to the map
-        frame, once per scan. The base pose at the time of the scan comes from the odometry (odom), the correction
-        of SLAM (map -> odom) is the latest one: slam_toolbox publishes it with a delay, and a lookup of map at the
-        time of the scan would need an extrapolation into the future. Done here, in the loop of navigate, and not in
-        the callback: the odometry of the time of the scan may arrive a few milliseconds after the segments, and the
-        TF listener of this node receives it only between two callbacks: the scan is tried again at the next loop.
-        A warning only if a scan stays without transform for more than 0.5 s: the detection would never happen."""
+        frame, once per scan."""
         msg = self.segments_msg
-        if msg is None or msg.header.stamp == self.segments_stamp:
-            return
-        try:
-            transform = self.tf_buffer.lookup_transform_full(
-                'map', Time(), msg.header.frame_id, Time.from_msg(msg.header.stamp), 'odom')
-        except TransformException as e:
-            age = (self.get_clock().now() - Time.from_msg(msg.header.stamp)).nanoseconds / 1e9
-            if age > 0.5:
-                self.get_logger().warn(f'Wall segments of the scan skipped: {e}', throttle_duration_sec=2.0)
+        transform = self.pending_to_map(msg, self.segments_stamp, 'Wall segments of the scan')
+        if transform is None:
             return
         self.segments = []
         for pose in msg.poses:
@@ -129,6 +159,7 @@ class BlockedPassageNavigator(BasicNavigator):
 
     def wall_near(self, base):
         """True if the camera saw the wall less than wall_timeout seconds ago, within wall_range of the base."""
+        self.update_wall()
         if self.wall is None or base is None:
             return False
         x, y, _, seen = self.wall
@@ -221,22 +252,31 @@ class BlockedPassageNavigator(BasicNavigator):
             return
         self.info(f'Turning towards the wall by {angle:.2f} rad')
         self.spin(spin_dist=angle, time_allowance=15)
+        self.wait_task()
+
+    def scan_around(self, angle):
+        """Turns the base on the spot by angle with the Spin behavior of Nav2: the lidar, which sees only the half
+        plane in front of the base, sees all around it. True if the turn was completed."""
+        self.info(f'Initial scan: turning on the spot by {angle:.2f} rad')
+        self.spin(spin_dist=angle, time_allowance=30)
+        return self.wait_task()
+
+    def wait_task(self):
+        """Waits for the end of the Nav2 task being executed (goal, spin, cancel). True if it succeeded."""
         while not self.isTaskComplete():
             self.getFeedback()
+        return self.getResult() == TaskResult.SUCCEEDED
 
     def go_to(self, pose):
         """Goes to pose with Nav2, recoveries included. True if it was reached."""
         self.goToPose(pose)
-        while not self.isTaskComplete():
-            self.getFeedback()
-        return self.getResult() == TaskResult.SUCCEEDED
+        return self.wait_task()
 
     def stop_navigation(self):
         """Cancels the goal, which stops the base, and waits for its result: a goal sent before it arrives would be
         canceled too."""
         self.cancelTask()
-        while not self.isTaskComplete():
-            pass
+        self.wait_task()
 
     def navigate(self, pose):
         """Goes to pose with Nav2. Returns 'reached', 'failed' or 'blocked' (wall in the scan, or a recovery caused

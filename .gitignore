@@ -1,0 +1,5 @@
+# Python bytecode, colcon build products and logs
+__pycache__/
+build/
+install/
+log/
