@@ -11,7 +11,8 @@ project actions, sent as in the client of the ROS 2 tutorial "Writing an action 
    the wall farther than align_range, Nav2 then brings the base to a waypoint in front of it (Basiri et al.);
 2. alignment of the base in front of the wall (AlignBase, laser_align_node);
 3. arm to the observation pose (MoveArm, ros2_kdl_node);
-4. grasp sequence (GraspStep, aruco_grasp_node), then arm back to the travel pose;
+4. side of the deposit, from the map, then grasp sequence (GraspStep, aruco_grasp_node), and arm back to the travel
+   pose;
 5. navigation to the final goal again: steps 1-4 are repeated for every wall found on the way (phase 6.4).
 Every step has a timeout; the mission stops at the first failure and says where.
 """
@@ -20,8 +21,9 @@ import math
 import time
 
 from action_msgs.msg import GoalStatus
-from blocked_passage import BlockedPassageNavigator, quaternion_from_rpy
+from blocked_passage import BlockedPassageNavigator, quaternion_from_rpy, yaw_of
 from husky_ur_interfaces.action import AlignBase, GraspStep, MoveArm
+import numpy as np
 import rclpy
 from rclpy.action import ActionClient
 from rclpy.time import Time
@@ -43,6 +45,14 @@ class MissionCoordinator(BlockedPassageNavigator):
         self.declare_parameter('align_range', 2.0)                  # m, farther walls: Nav2 to a waypoint first
         self.declare_parameter('initial_scan', 2.0 * math.pi)       # rad turned on the spot at the start (0: none)
         self.declare_parameter('max_walls', 5)                      # walls removed at most, then the mission fails
+        # Deposit on the left in arm_base_link, as place_position and place_yaw of aruco_grasp_node; the right one is
+        # its mirror image. Size of the wall seen from above: along its x axis, along its y axis (long side)
+        self.declare_parameter('deposit_position', [-0.10, 0.65])   # m
+        self.declare_parameter('deposit_yaw', math.pi / 2.0)        # rad
+        self.declare_parameter('wall_size', [0.10, 0.40])           # m
+        self.declare_parameter('deposit_side', 'left')              # side preferred when both have room
+        self.declare_parameter('deposit_margin', 0.15)              # m, no obstacle this close to the wall set down
+        self.declare_parameter('deposit_room', 1.0)                 # m, more room than this counts the same
 
         self.align_client = ActionClient(self, AlignBase, '/platform/align_base')
         self.move_client = ActionClient(self, MoveArm, '/arm/move_arm')
@@ -98,13 +108,75 @@ class MissionCoordinator(BlockedPassageNavigator):
             *self.param(f'poses.{pose_name}.rpy'))
         return self.run_action(self.move_client, goal, self.param('step_timeout'), f'Arm to {pose_name}')
 
-    def grasp_step(self, command):
+    def grasp_step(self, command, side=''):
         goal = GraspStep.Goal()
         goal.command = command
+        goal.side = side
         return self.run_action(self.grasp_client, goal, self.param('step_timeout'), f'Grasp step {command}')
 
+    def deposit_side(self):
+        """Side of the base where the wall is set down, 'left' or 'right', from the map (SLAM or saved map): there the
+        wall set down, as large as the wall with deposit_margin around it, must hold no occupied cell and no wall set
+        down before. A side with unknown cells there comes after one without; between two sides with room, the one
+        with more room to the closest obstacle (up to deposit_room), then deposit_side. None if neither has room."""
+        while self.map is None:
+            rclpy.spin_once(self, timeout_sec=0.1)
+        try:
+            t = self.tf_buffer.lookup_transform('map', 'arm_base_link', Time()).transform
+        except TransformException as e:
+            self.warn(f'Pose of the arm base not available: {e}; deposit on the {self.param("deposit_side")}')
+            return self.param('deposit_side')
+        base_yaw = yaw_of(t.rotation)
+        info = self.map.info
+        grid = np.asarray(self.map.data, dtype=np.int8).reshape(info.height, info.width)
+
+        def centres(rows, cols):
+            """Centres of cells in the map frame."""
+            return (info.origin.position.x + (cols + 0.5) * info.resolution,
+                    info.origin.position.y + (rows + 0.5) * info.resolution)
+
+        occupied = centres(*np.nonzero(grid >= 65))    # occupied_thresh of map_saver: 0.65
+        unknown = centres(*np.nonzero(grid < 0))
+        px, py = self.param('deposit_position')
+        half_x, half_y = 0.5 * self.param('wall_size')[0], 0.5 * self.param('wall_size')[1]
+        margin = self.param('deposit_margin')
+        sides = []
+        for side, sign in (('left', 1.0), ('right', -1.0)):
+            # Wall set down on this side, in the map frame: centre and yaw
+            c, s = math.cos(base_yaw), math.sin(base_yaw)
+            cx = t.translation.x + c * px - s * sign * py
+            cy = t.translation.y + s * px + c * sign * py
+            yaw = base_yaw + sign * self.param('deposit_yaw')
+
+            def distance(x, y):
+                """Distance of points from the rectangle of the wall set down (0 inside it)."""
+                dx = (x - cx) * math.cos(yaw) + (y - cy) * math.sin(yaw)
+                dy = -(x - cx) * math.sin(yaw) + (y - cy) * math.cos(yaw)
+                return np.hypot(np.maximum(np.abs(dx) - half_x, 0.0), np.maximum(np.abs(dy) - half_y, 0.0))
+
+            room = float(distance(*occupied).min()) if occupied[0].size else math.inf
+            # Walls set down before, as points: their centre, half their long side from their edge
+            for wx, wy in self.placed:
+                room = min(room, float(distance(np.array(wx), np.array(wy))) - half_y)
+            unseen = int(np.count_nonzero(distance(*unknown) < margin)) if unknown[0].size else 0
+            sides.append((side, room, unseen))
+        free = [entry for entry in sides if entry[1] >= margin]
+        report = ', '.join(f'{side} {room:.2f} m' + (f' ({unseen} unknown cells)' if unseen else '')
+                           for side, room, unseen in sides)
+        if not free:
+            self.error(f'No room to set the wall down on either side of the base (closest obstacle: {report})')
+            return None
+        preferred = self.param('deposit_side')
+        side = min(free, key=lambda e: (e[2] > 0, -min(e[1], self.param('deposit_room')), e[0] != preferred))[0]
+        self.info(f'Deposit on the {side} (closest obstacle: {report})')
+        return side
+
     def remove_wall(self):
-        """Observation pose, grasp sequence, arm back to the travel pose. True if the wall was removed."""
+        """Side of the deposit, observation pose, grasp sequence, arm back to the travel pose. True if the wall was
+        removed."""
+        side = self.deposit_side()
+        if side is None:
+            return False
         if not self.move_arm('observation'):
             return False
         # approach and grasp may succeed at a later attempt: marker detected a moment after the motion,
@@ -117,7 +189,7 @@ class MissionCoordinator(BlockedPassageNavigator):
             else:
                 return False
         for command in ('attach', 'lift', 'place', 'lower'):
-            if not self.grasp_step(command):
+            if not self.grasp_step(command, side if command == 'place' else ''):
                 return False
         # The wall is under the grasp point, about to be set down: where it will stay, in the map frame
         try:

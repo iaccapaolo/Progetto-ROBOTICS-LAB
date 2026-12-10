@@ -3,8 +3,8 @@
      The model keeps the name wall, as in the other worlds -->
 <sdf version="1.6">
   <world name="wall_plain">
-    <physics name="2ms" type="ignored">
-      <max_step_size>0.002</max_step_size>  <!-- lighter simulation: was 1 ms; one step per control period (500 Hz) -->
+    <physics name="3ms" type="ignored">
+      <max_step_size>0.003</max_step_size>  <!-- lighter simulation: was 1 ms, then 2 ms; one arm control step per physics step (333 Hz) -->
       <real_time_factor>1.0</real_time_factor>
     </physics>
     <plugin

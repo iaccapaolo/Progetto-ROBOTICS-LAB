@@ -198,7 +198,7 @@ perch\'e $R_d$ \`e interpolato e l'errore resta sotto $10^{-3}$~rad.
 \subsection{Discretizzazione}
 
 Il nodo esegue la~\eqref{eq:m-clik} a ogni messaggio dei giunti, con passo
-$\Delta t = 2$~ms, sulla configurazione misurata $q$. Il riferimento di
+$\Delta t = 3$~ms (il passo della fisica), sulla configurazione misurata $q$. Il riferimento di
 posizione si integra con Eulero e l'accelerazione si ottiene per differenza
 finita:
 \begin{equation}
@@ -212,10 +212,10 @@ rumore di misura.
 
 \subsection{Legge oraria}
 
-Il moto \`e parametrizzato da $s(t) \in [0, 1]$, con durata $T = 4$~s. I due
-profili del planner del corso (trapezoidale con $t_c = 1$~s e cubico) sono nel
+Il moto \`e parametrizzato da $s(t) \in [0, 1]$, con durata $T = 1$~s. I due
+profili del planner del corso (trapezoidale con $t_c = 0{,}2$~s e cubico) sono nel
 capitolo~\ref{ch:traiettoria}. La velocit\`a massima del profilo trapezoidale
-\`e $\dot s_{max} = 1/(T - t_c) = 1/3~\text{s}^{-1}$.
+\`e $\dot s_{max} = 1/(T - t_c) = 1{,}25~\text{s}^{-1}$.
 
 \subsection{Retta}
 
@@ -613,15 +613,16 @@ parte a 15~cm e corregge solo l'orientamento.
 \section{Simulazione e tempi}
 
 \begin{itemize}
-  \item La fisica di Gazebo integra il modello a 1000~Hz. Il
-        \texttt{controller\_manager} gira a 500~Hz dentro Gazebo: ogni due
-        passi legge gli stati e applica le coppie, che restano costanti fino
-        al ciclo successivo (mantenitore di ordine zero).
+  \item La fisica di Gazebo integra il modello con passi di 3~ms. Il
+        \texttt{controller\_manager} gira dentro Gazebo, al massimo una volta
+        per passo: con \texttt{update\_rate} di 500~Hz e passi di 3~ms gira a
+        ogni passo, cio\`e a 333~Hz. Legge gli stati e applica le coppie, che
+        restano costanti fino al ciclo successivo (mantenitore di ordine zero).
   \item Il loop di coppia passa da ROS: le misure escono su
         \topic{/platform/joint\_states}, il nodo calcola $\tau$ e la pubblica,
         e la coppia \`e applicata al ciclo successivo, con un ritardo di un
-        ciclo (2~ms).
+        ciclo (3~ms).
   \item Il passo della traiettoria \`e un messaggio dei giunti, quindi il
-        tempo della traiettoria \`e tempo simulato: il moto dura sempre 4~s
-        simulati, anche se Gazebo va pi\`u lento del tempo reale.
+        tempo della traiettoria \`e tempo simulato: il moto dura sempre 1~s
+        simulato, anche se Gazebo va pi\`u lento del tempo reale.
 \end{itemize}

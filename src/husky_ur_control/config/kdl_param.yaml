@@ -10,9 +10,11 @@ ros2_kdl_node:
     # s; a shorter ramp lowers the top speed of the motion, 1 / (traj_duration - acc_duration) of the path per second:
     # with 0.25 s the motion from the deposit to the observation pose needs 3.2 rad/s, above the limit of the UR5e (pi)
     acc_duration: 0.20
-    # Steps of the trajectory, one per joint state message: 500 Hz x traj_duration, so dt = 2 ms. To be changed
-    # together with traj_duration, otherwise the time of the trajectory no longer runs with the simulation time
-    trajectory_len: 500
+    # Steps of the trajectory, one per joint state message: with the physics step of 3 ms the controllers run at
+    # every step (update_rate 500 Hz, period 2 ms <= 3 ms), so the joint states come at 333 Hz: 333 x traj_duration,
+    # dt = 3.003 ms (0.1 % slower than the simulation). Was 500 with the step of 2 ms. To be changed together with
+    # traj_duration and the physics step, otherwise the time of the trajectory no longer runs with the simulation time
+    trajectory_len: 333
 
     # Gain of the position error in the CLIK (1/s)
     Kp: 10.0
@@ -51,7 +53,9 @@ aruco_grasp_node:
     lift_height: 0.35       # the bottom of the wall passes above the top plate of the Husky
     drop_height: 0.008
     retreat_height: 0.25
-    # Deposit: point (x, y) in arm_base_link and yaw of the wall there (rad)
+    # Deposit on the left: point (x, y) in arm_base_link and yaw of the wall there (rad). The deposit on the right is
+    # its mirror image (x, -y, -yaw); the mission coordinator chooses the side (place step, field side). The same
+    # values are in config/mission.yaml of husky_ur_navigation (deposit_position, deposit_yaw)
     place_position: [-0.10, 0.65]
     place_yaw: 1.5708
     # Checks: arrival at a goal, gripper on the plate, wall moved (m, rad), age of the detection (s).

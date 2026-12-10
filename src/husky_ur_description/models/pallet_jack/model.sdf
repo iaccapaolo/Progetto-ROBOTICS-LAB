@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<!-- Fuel model OpenRobotics/Pallet_Jack; changes for this project: one box collision, static, textures scaled to 1024 px. Static, with few collision boxes: the collision shapes cost the physics at every step also in a static model (with 349 shapes in the warehouse the simulation ran at less than half the real time) -->
+<sdf version="1.9">
+  <model name="pallet_jack">
+    <static>true</static>
+    <link name="link">
+      <visual name="visual">
+        <geometry><mesh><uri>model://pallet_jack/base_visual.glb</uri></mesh></geometry>
+      </visual>
+
+      <collision name="body">
+        <pose>0.000 -0.409 0.616 0 0 0</pose>
+        <geometry><box><size>0.537 1.304 1.172</size></box></geometry>
+      </collision>
+    </link>
+  </model>
+</sdf>

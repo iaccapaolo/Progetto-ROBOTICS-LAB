@@ -83,9 +83,9 @@ sarebbero un ciclo, rifiutato da colcon.
   \item \textbf{bridge} del clock simulato (\topic{/clock}), necessario a
         tutti i nodi con \texttt{use\_sim\_time}, dei sensori e, dalla fase
         2d, dei topic della pinza;
-  \item a spawn terminato (\texttt{OnProcessExit}): gli spawner dei tre
-        controller, dopo 4~s lo sgancio della pinza ancora in pausa
-        (sezione~\ref{sec:detach}) e dopo 5~s l'avvio della simulazione.
+  \item a spawn terminato (\texttt{OnProcessExit}): \file{start\_simulation.py},
+        che carica i controller, sgancia i muri e avvia la simulazione
+        (sezione~\ref{sec:pausa}).
 \end{enumerate}
 
 \section{Architettura dei nodi}
@@ -135,41 +135,40 @@ mette i giunti del braccio in modalit\`a coppia appena il robot compare, con
 coppia nulla. Tra lo spawn e l'attivazione dei controller passano alcuni
 secondi: se la simulazione girasse, il braccio crollerebbe per gravit\`a.
 
-La soluzione adottata nella fase 2b:
+Gazebo parte quindi in pausa (senza \texttt{-r} in \texttt{gz\_args}): il
+tempo simulato non avanza e il robot resta fermo nella posa di spawn. Quando lo
+spawn del robot termina, il launch avvia \file{scripts/start\_simulation.py},
+che fa partire la simulazione solo a robot pronto, usando direttamente i
+servizi del \texttt{controller\_manager}:
 
 \begin{enumerate}
-  \item Gazebo parte in pausa: il tempo simulato non avanza e il robot resta
-        fermo nella posa di spawn;
-  \item gli spawner caricano e configurano i controller; per attivarli
-        aspettano il primo passo di simulazione, perch\'e il plugin chiama
-        \texttt{update()} del \texttt{controller\_manager} solo quando il
-        tempo simulato avanza. Per questo hanno
-        \texttt{--switch-timeout 20} (il default \`e 5~s; l'aiuto dello
-        spawner cita proprio le simulazioni in pausa all'avvio) e
-        \texttt{--service-call-timeout 30};
-  \item intanto \texttt{ros2\_kdl\_node} legge \texttt{robot\_description},
-        costruisce il modello KDL e aspetta il primo messaggio dei giunti;
-  \item dopo 5~s di tempo reale il launch toglie la pausa chiamando il
+  \item carica e configura i controller, rileggendone lo stato
+        (\texttt{list\_controllers}) dopo ogni richiesta: una risposta persa
+        mentre i nodi si stanno ancora scoprendo non ha effetto;
+  \item sgancia i muri, che i giunti staccabili agganciano appena il robot
+        compare;
+  \item chiede l'attivazione dei controller e toglie la pausa chiamando il
         servizio di controllo del mondo, come il tasto play della GUI:
 \begin{lstlisting}[language=bash]
 ign service -s /world/<world>/control \
   --reqtype ignition.msgs.WorldControl --reptype ignition.msgs.Boolean \
   --timeout 3000 --req 'pause: false'
 \end{lstlisting}
-  \item al primo passo i controller si attivano, il
-        \texttt{joint\_state\_broadcaster} pubblica, e il nodo risponde subito
-        con le coppie che compensano la gravit\`a.
+  \item al primo passo i controller si attivano (il plugin chiama
+        \texttt{update()} del \texttt{controller\_manager} solo quando il tempo
+        simulato avanza), il \texttt{joint\_state\_broadcaster} pubblica e
+        \texttt{ros2\_kdl\_node}, che intanto ha costruito il modello KDL,
+        risponde subito con le coppie che compensano la gravit\`a.
 \end{enumerate}
 
-Il ritardo \`e un \texttt{TimerAction}, che conta il tempo reale e quindi
-scorre anche in pausa. Non si pu\`o usare un evento di uscita degli spawner,
-perch\'e questi non terminano finch\'e la simulazione \`e in pausa. 5~s sono
-sufficienti a caricare i controller e restano ben sotto i 20~s del timeout;
-su un PC molto lento il valore andrebbe aumentato. Il nome del servizio contiene
-il nome del mondo: \texttt{empty} fino alla fase 2c, \texttt{wall\_world}
-nelle fasi 2d e 3, dalla fase 4 il valore dell'argomento \texttt{world}, uguale
-al nome del file e del mondo che contiene. Con un mondo di nome diverso
-passato in \texttt{gz\_args} la simulazione resta in pausa.
+Fino alla fase 6.3 i controller erano caricati dagli \texttt{spawner} e la
+pausa era tolta dopo 5~s fissi. Se la prima richiesta di uno spawner restava
+senza risposta, lo spawner riprovava solo dopo il suo timeout di 30~s: la
+simulazione era intanto partita e il braccio, senza coppie, cadeva (1 avvio su
+8; nessuno su 8 con \file{start\_simulation.py}).
+
+Il nome del servizio contiene il nome del mondo, uguale al nome del file:
+con un mondo di nome diverso la simulazione resta in pausa.
 
 I launch della navigazione (\file{husky\_slam.launch.py},
 \file{husky\_navigation.launch.py}) si avviano a parte, con la simulazione

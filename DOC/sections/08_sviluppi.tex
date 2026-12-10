@@ -2,7 +2,7 @@
 \label{ch:sviluppi}
 
 Questo capitolo descrive ci\`o che resta della fase 5 e le estensioni della
-fase 6; le scelte potranno cambiare durante lo sviluppo.
+fase 6 non ancora fatte; le scelte potranno cambiare durante lo sviluppo.
 
 \section{Fase 5: misura dei criteri di successo}
 
@@ -15,42 +15,12 @@ dell'allineamento e tentativi della presa.
 \section{Estensioni e miglioramenti}
 \label{sec:estensioni}
 
-\paragraph{Localizzazione con \texttt{robot\_localization}.} Come in Basiri
-et al., che fondono con un EKF odometria delle ruote, GPS e IMU (citando
-l'articolo di \texttt{robot\_localization}): qui, al chiuso e senza GPS,
-odometria delle ruote e giroscopio di un'IMU simulata, con l'EKF che pubblica
-\texttt{odom}~$\to$~\texttt{base\_link} al posto del controllore delle ruote.
-
-\paragraph{Navigazione in un ambiente sconosciuto.} Oggi Nav2 usa la mappa
-salvata dell'arena. Per raggiungere il goal in un ambiente mai visto serve
-costruire la mappa durante la navigazione (SLAM in modalit\`a localizzazione e
-mappatura insieme, con Nav2 sulla mappa che cresce) o una navigazione basata
-sulla visione; il passaggio bloccato andrebbe allora riconosciuto senza il
-confronto con una mappa statica.
-
-\paragraph{Riconoscimento del muro senza marker.} Come in Basiri et al.: la
-telecamera guarda il muro dall'alto, la profondit\`a separa il muro dal
-pavimento, la piastra di presa si isola per colore e un rettangolo adattato ai
-suoi bordi ne d\`a centro e orientamento.
-
-\paragraph{Allineamento con il muro visto di spigolo.} Con il muro ruotato di
-$90^\circ$ la scansione contiene due facce a L e la retta \`e sbagliata.
-Prima della retta, il segmento si divide nel punto pi\`u lontano dalla corda
-tra i suoi estremi, se dista pi\`u di qualche centimetro (passo \emph{split}
-del metodo \emph{split-and-merge}, Nguyen et al.\ 2005), e si tiene il pezzo
-pi\`u lungo.
-
 \paragraph{Moti del braccio.} Durata di ogni moto calcolata dalla sua
 lunghezza e da una velocit\`a massima, $T = \max(L/v_{max},\,
 \theta/\omega_{max}) + t_a$, invece di una durata fissa, con il passo di
-integrazione fissato a 2~ms; fase di assestamento a fine moto, con il
+integrazione fissato al passo della fisica; fase di assestamento a fine moto, con il
 risultato di \texttt{MoveArm} inviato quando l'errore misurato \`e sotto una
 soglia.
-
-\paragraph{Pi\`u muri e deposito.} Un \texttt{DetachableJoint} per muro e
-\texttt{aruco\_ros marker\_publisher}, che riconosce pi\`u marker nella stessa
-immagine, al posto di \texttt{single}; trasporto del muro con la base fino a
-una zona di deposito.
 
 \paragraph{Verifica della presa.} I controlli prima dell'\texttt{attach} sono
 geometrici, sulla posa misurata della pinza (sezione~\ref{sec:attach}): non
@@ -127,7 +97,7 @@ Limite: la navigazione su terreno non piano richiederebbe un lidar 3D
 (separazione del terreno, mappe di elevazione, SLAM 3D), perch\'e il piano di
 scansione del lidar 2D si inclina con la base.
 
-\paragraph{Localizzazione GPS all'aperto.} Come in Basiri et al.: doppio EKF
+\paragraph{Localizzazione GPS all'aperto.} Come in Basiri et al.~\cite{basiri2021}: doppio EKF
 (locale in \texttt{odom}, globale in \texttt{map}) con
 \texttt{navsat\_transform\_node} al posto di AMCL, in un mondo all'aperto con
 coordinate geografiche. Non nell'arena al chiuso, dove il segnale GPS non
@@ -140,14 +110,28 @@ l'allineamento.
 \paragraph{Allineamento pi\`u preciso.} Dalla fase 5 la distanza lungo la
 normale \`e corretta entro 2~cm, ma l'errore laterale resta entro 15~cm. Un controllo
 dell'uniciclo verso una posa (parcheggio, con manovre avanti e indietro)
-ridurrebbe anche l'errore laterale; un filtro sulla retta del muro,
-o l'esclusione dei punti della faccia corta, ne migliorerebbe la stima quando
-il muro \`e visto di sbieco.
+ridurrebbe anche l'errore laterale; un filtro nel tempo sulla retta del muro
+ne migliorerebbe la stima.
 
-\paragraph{Pi\`u ostacoli e comandi della base.} Un raggruppamento delle celle
-fuori mappa separerebbe pi\`u ostacoli, scegliendo quello sul percorso, e la
-sua posizione andrebbe passata a \texttt{laser\_align\_node}, che oggi prende
-il punto pi\`u vicino davanti alla base.
+\paragraph{Esplorazione.} Con \texttt{explore\_lite}, gi\`a usato nel
+pacchetto del corso, la base esplorerebbe da sola le zone sconosciute,
+senza un goal dato a mano (facoltativo).
+
+\paragraph{Muri fuori dal percorso.} Ogni muro rosso riconosciuto entro 8~m
+ferma la navigazione, anche se non chiude il passaggio. Un controllo sul
+percorso di Nav2 (il muro \`e un blocco solo se il percorso passa entro mezzo
+ingombro da esso) permetterebbe muri rossi anche fuori dal percorso.
+
+\paragraph{Imbardata dalla telecamera.} Con il muro visto in parte, l'asse
+principale dell'ingombro pu\`o essere sbagliato; oggi lo corregge un segmento
+della scansione, se c'\`e. Un riquadro orientato calcolato solo sui punti delle
+facce verticali visibili, o il confronto tra pi\`u immagini, renderebbe la
+stima indipendente dal lidar.
+
+\paragraph{Ingombro con il braccio.} Nella posa di trasporto il punto di presa
+sporge di 15~cm dall'ingombro di Nav2. Con ostacoli alti (mondo \texttt{warehouse}) serve un
+ingombro allungato in avanti, o una posa di trasporto pi\`u raccolta.
+
+\paragraph{Comandi della base.}
 \texttt{twist\_mux} sceglierebbe con priorit\`a tra le sorgenti di comando
 della base (tastiera, Nav2, allineamento), al posto del ponte.
-

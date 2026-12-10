@@ -16,15 +16,14 @@ con PCL e la pubblica nello stesso formato della posa ArUco
 \toprule
 \textbf{Passo} & \textbf{Cosa} & \textbf{Funzione} \\
 \midrule
-1 & nuvola dalla profondit\`a, nel frame ottico & \fn{projectPixelTo3dRay} (\texttt{image\_geometry}) \\
-2 & nel frame del braccio & \fn{pcl::transformPointCloud}, TF con \texttt{tf2\_eigen} \\
+1 & raggi dei pixel, calcolati una volta & \fn{projectPixelTo3dRay} (\texttt{image\_geometry}) \\
+2 & in un solo ciclo: punto nel frame del braccio, tenuto solo tra 0{,}20 e 1~m sopra il pavimento, segnato rosso o no & TF con \texttt{tf2\_eigen}, operazioni su \texttt{float} \\
 3 & un punto per cella di 5~mm & \texttt{pcl::VoxelGrid} \\
-4 & via il pavimento: punti tra 0{,}20 e 1~m sopra il pavimento & \texttt{pcl::PassThrough} \\
-5 & oggetti separati (punti a meno di 3~cm) & \texttt{pcl::EuclideanClusterExtraction} \\
+4 & oggetti separati (punti a meno di 3~cm) & \texttt{pcl::EuclideanClusterExtraction} \\
+5 & controllo da lontano: forma, quota e colore (sezione~\ref{sec:lontano}) & \fn{pcl::getMinMax3D} \\
 6 & sommit\`a di ogni oggetto: piano orizzontale & \texttt{pcl::SACSegmentation}, RANSAC \\
-7 & centro, misure e direzione della sommit\`a & \texttt{pcl::MomentOfInertiaEstimation} \\
-8 & quota della piastra & \fn{pcl::getMinMax3D} \\
-9 & controllo: sommit\`a di $0{,}40 \times 0{,}10$~m a 0{,}355~m & misure del muro \\
+7 & centro, misure e direzione della sommit\`a & autovettori della covarianza $2\times2$ \\
+8 & controllo dall'alto: sommit\`a di $0{,}40 \times 0{,}10$~m a 0{,}355~m & \fn{pcl::getMinMax3D} \\
 \bottomrule
 \end{tabularx}
 \end{center}
@@ -38,7 +37,8 @@ $p_b = T_{bc}\, p$, con $T_{bc}$ la posa della telecamera da TF.
 \paragraph{Sommit\`a e riquadro.} RANSAC cerca il piano con normale entro
 0{,}15~rad dalla verticale e punti entro 1~cm: i lati del muro, verticali,
 restano fuori. Sulla sommit\`a, gli autovettori della matrice di covarianza
-dei punti (PCA) danno il lato lungo (autovettore principale) e il lato corto;
+delle coordinate orizzontali dei punti (PCA, con lo stesso risultato di
+\texttt{MomentOfInertiaEstimation}) danno il lato lungo (autovettore principale) e il lato corto;
 le misure del riquadro orientato lungo di essi sono le misure della sommit\`a.
 \`E la versione 3D della retta ai minimi quadrati totali dell'allineamento
 laser.
@@ -66,12 +66,12 @@ launch del braccio e della missione sceglie la rimappatura di
 predisposto nella fase 6.0, non cambia. Il rilevatore \`e sempre acceso, per
 confrontare le due stime.
 
-\paragraph{Ritardo e coda.} Al primo uso \texttt{approach} rispondeva ``wall
-not visible'' anche con il rilevatore attivo: le pose arrivavano con
-0{,}68--0{,}76~s di ritardo sul tempo simulato, oltre i 0{,}5~s accettati dal
-nodo di presa. Il rilevatore elabora circa 12 immagini al secondo e la coda
-del subscriber era di 10: elaborava sempre la pi\`u vecchia. Con la coda di un
-messaggio elabora l'ultima e salta le altre.
+\paragraph{Ritardo.} Il nodo di presa scarta una posa pi\`u vecchia di 0{,}5~s.
+Il rilevatore elabora quindi sempre l'ultima immagine (coda di un messaggio:
+con 10 elaborava la pi\`u vecchia, con 0{,}7~s di ritardo), e il ciclo sui
+pixel usa operazioni su \texttt{float}, perch\'e il pacchetto \`e compilato
+senza ottimizzazioni e i prodotti di Eigen pixel per pixel lo rallentavano a 4
+pose al secondo. Risultato: 10 pose al secondo con 0{,}025~s di ritardo.
 
 \section{Risultati}
 
@@ -94,11 +94,11 @@ dalla profondit\`a. L'imbardata \`e pi\`u vicina al valore nominale
 (0{,}35~rad), perch\'e la sommit\`a (40~cm) \`e pi\`u grande del marcatore
 (8~cm).
 
-\textbf{Limiti.} Un muro alla volta (il primo che passa il controllo); muro
-dritto e pavimento piano (pavimento tolto con la quota da TF, sommit\`a
-orizzontale, solo l'imbardata); misure del muro note; nessun filtro nel
-tempo; profondit\`a simulata senza rumore. Restano da fare un mondo con il
-muro senza marcatore e il riconoscimento da lontano.
+\textbf{Limiti.} Dall'alto, un muro alla volta (il primo che passa il
+controllo); muro dritto e pavimento piano (pavimento tolto con la quota da TF,
+sommit\`a orizzontale, solo l'imbardata); misure del muro note; nessun filtro
+nel tempo; profondit\`a simulata senza rumore. Il riconoscimento da lontano,
+per la missione senza mappa, \`e nel capitolo~\ref{ch:piu-muri}.
 
 \section{Altre modifiche della fase}
 

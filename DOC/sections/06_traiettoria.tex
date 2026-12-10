@@ -66,7 +66,7 @@ tempo di accelerazione $t_c$:
     1 - \tfrac12\,\ddot s_c\,(T - t)^2 & T - t_c < t \le T
   \end{cases}
 \end{equation}
-Con $T = 4$~s e $t_c = 1$~s la velocit\`a \`e continua e l'accelerazione \`e a
+Con $T = 1$~s e $t_c = 0{,}2$~s la velocit\`a \`e continua e l'accelerazione \`e a
 gradini in quattro istanti.
 
 \paragraph{Cubico} (\texttt{linear\_traj\_cubic}):
@@ -152,9 +152,14 @@ dinamica, quindi \`e stata tenuta la versione del corso, con un solo modello.
 
 Il nodo del corso calcola il passo come
 $\Delta t = T / \texttt{trajectory\_len}$. Il passo di controllo \`e eseguito a
-ogni messaggio \texttt{joint\_states}, cio\`e a 500~Hz di tempo simulato
-(MOD~12); con $T = 4$~s e \texttt{trajectory\_len} $= 2000$ si ha
-$\Delta t = 2$~ms, e il tempo della traiettoria coincide con quello simulato.
+ogni messaggio \texttt{joint\_states} (MOD~12), cio\`e a ogni passo della
+fisica di 3~ms, 333~Hz di tempo simulato; con $T = 1$~s e
+\texttt{trajectory\_len} $= 333$ si ha $\Delta t \approx 3$~ms, e il tempo
+della traiettoria coincide con quello simulato. I tre valori (durata, numero di
+passi, passo della fisica) vanno cambiati insieme: con un $\Delta t$ diverso
+dall'intervallo tra due messaggi il riferimento avanzerebbe pi\`u lento o pi\`u
+veloce del tempo vero, e le velocit\`a integrate in $q_d$ sarebbero scalate
+dello stesso fattore.
 Al termine ($t = T$) velocit\`a e accelerazione di riferimento vengono
 azzerate e il nodo continua a calcolare le coppie che tengono l'ultimo $q_d$
 (MOD~11); l'originale ripubblicava l'ultima coppia calcolata, fissa.
@@ -219,21 +224,22 @@ rifiuta i goal oltre \texttt{max\_reach} $= 0{,}80$~m (sezione~\ref{sec:goal}).
 
 \section{Parametri}
 
-I parametri della fase 2c (quelli della fase 2d sono nel
+I parametri attuali della traiettoria (quelli della presa sono nel
 capitolo~\ref{ch:presa}):
 
 \begin{lstlisting}[language=yaml]
 ros2_kdl_node:
   ros__parameters:
-    end_position_x: 0.64     # m, punto finale in arm_base_link
-    end_position_y: 0.133
-    end_position_z: 0.34
-    traj_duration: 4.0       # s, durata del moto
-    acc_duration: 1.0        # s, accelerazione (profilo trapezoidale)
-    trajectory_len: 2000     # passi: dt = 4 s / 2000 = 2 ms
-    Kp: 10.0                 # 1/s, guadagno della CLIK
+    end_position_x: 0.55     # m, primo moto (solo con initial_motion: true)
+    end_position_y: 0.0
+    end_position_z: 0.62
+    traj_duration: 1.0       # s, durata di ogni moto
+    acc_duration: 0.20       # s, accelerazione (profilo trapezoidale)
+    trajectory_len: 333      # passi: dt = 1 s / 333 = 3 ms, fisica a 3 ms
+    Kp: 10.0                 # 1/s, CLIK, errore di posizione
+    Ko: 10.0                 # 1/s, CLIK, errore di orientamento
     base_link: arm_base_link
-    tip_link: arm_tool0
+    tip_link: arm_grasp_point
     joint_names: [arm_shoulder_pan_joint, arm_shoulder_lift_joint,
                   arm_elbow_joint, arm_wrist_1_joint,
                   arm_wrist_2_joint, arm_wrist_3_joint]

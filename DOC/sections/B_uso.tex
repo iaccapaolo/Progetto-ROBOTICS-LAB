@@ -13,7 +13,14 @@ Nella shell del container, la missione completa (sezione~\ref{sec:launch-mission
 ros2 launch husky_ur_navigation mission.launch.py
 # senza coordinatore e senza RViz, per i passi a mano
 ros2 launch husky_ur_navigation mission.launch.py mission:=false rviz:=false
+# ambiente mai mappato, muri senza marker
+ros2 launch husky_ur_navigation mission.launch.py world:=office use_slam:=true \
+  wall_detection:=depth goal_x:=7.0 goal_y:=0.0
+ros2 launch husky_ur_navigation mission.launch.py world:=warehouse use_slam:=true \
+  wall_detection:=depth goal_x:=10.3 goal_y:=0.0
 \end{lstlisting}
+Con \texttt{world:=office\_test} il mondo \texttt{office} ha in pi\`u un blocco
+grigio della forma del muro, che il robot deve ignorare.
 Solo la simulazione con il braccio:
 \begin{lstlisting}[language=bash]
 ros2 launch husky_ur_control husky_ur_kdl.launch.py
@@ -106,7 +113,7 @@ ros2 action send_goal --feedback /platform/align_base \
 Per togliere il muro a mano:
 \begin{lstlisting}[language=bash]
 ign service -s /world/arena/remove --reqtype ignition.msgs.Entity \
-  --reptype ignition.msgs.Boolean --timeout 3000 --req 'name: "wall" type: MODEL'
+  --reptype ignition.msgs.Boolean --timeout 3000 --req 'name: "wall_1" type: MODEL'
 \end{lstlisting}
 
 \section{Comandi di prova}
@@ -199,7 +206,7 @@ Topic & Descrizione \\
         (\file{*\_member\_function.cpp}) del pacchetto del corso
         \texttt{ros2\_package}. Metodo di segmentazione di
         \texttt{laser\_segmentation} (solo l'idea); allineamento con il laser
-        da Basiri et al.
+        da Basiri et al.~\cite{basiri2021}
   \item Action: pacchetto \texttt{husky\_ur\_interfaces} nella forma di
         \texttt{ros2\_package\_interfaces} del corso; file \file{.action},
         server e client dai tutorial ufficiali di ROS~2 Humble (``Creating an
@@ -210,6 +217,17 @@ Topic & Descrizione \\
   \item Modelli: \texttt{clearpath\_platform\_description} e
         \texttt{clearpath\_control} di Clearpath Robotics,
         \texttt{ur\_description} di Universal Robots.
+  \item Arredi del deposito: modelli di Gazebo Fuel (OpenRobotics), licenza
+        CC-BY~4.0 (\texttt{forklift}, \texttt{pallet}, \texttt{pallet\_jack},
+        \texttt{pallet\_rack}, \texttt{picking\_shelves} di Cole Biesemeyer;
+        \texttt{storage\_rack}, \texttt{metal\_cabinet},
+        \texttt{white\_cabinet}, \texttt{office\_chair} di Wan Yi Seow;
+        \texttt{desk}, \texttt{trash\_bin} di Roselle Carmen;
+        \texttt{large\_crate}) e CC0 (\texttt{cardboard\_box}). Ogni
+        \file{model.config} riporta autore, licenza e modifiche.
+  \item Divisione dei segmenti negli spigoli: fase di divisione del metodo
+        \emph{split-and-merge} per l'estrazione di rette dalle scansioni
+        (Nguyen et al., 2005; solo il metodo).
 \end{itemize}
 
 \section{Uso di strumenti AI}
@@ -221,5 +239,10 @@ del corso e le configurazioni, scrivere i nodi nuovi (segnati
 \emph{nuovo} nell'appendice~\ref{app:origine}), analizzare mappe e misure
 dell'odometria, diagnosticare i problemi delle prove dai log e dalle
 immagini, collaudare le modifiche in container di prova e redigere la
-documentazione. Ogni modifica al codice \`e stata inserita dall'autore,
-provata in simulazione e verificata.
+documentazione. Fino alla fase 6.2 ogni modifica al codice \`e stata inserita
+dall'autore, provata in simulazione e verificata. Dalla fase 6.3 l'assistente
+ha scritto direttamente il codice, su impostazioni scelte dall'autore, e lo ha
+provato con prove sintetiche (mappe e scansioni, base cinematica simulata,
+simulazione cinematica del braccio) e simulazioni senza interfaccia grafica;
+l'autore ha eseguito le missioni complete e ne ha fatto leggere i log
+all'assistente. La ripartizione per fase \`e nel \file{README.md}.

@@ -137,6 +137,10 @@ class ArucoGraspNode : public rclcpp::Node
                 RCLCPP_WARN(get_logger(), "Step rejected: unknown command '%s'", goal->command.c_str());
                 return rclcpp_action::GoalResponse::REJECT;
             }
+            if (goal->command == "place" && !goal->side.empty() && goal->side != "left" && goal->side != "right"){
+                RCLCPP_WARN(get_logger(), "Step rejected: unknown side '%s'", goal->side.c_str());
+                return rclcpp_action::GoalResponse::REJECT;
+            }
             if (step_handle_){
                 RCLCPP_WARN(get_logger(), "Step rejected: another step is running");
                 return rclcpp_action::GoalResponse::REJECT;
@@ -160,6 +164,7 @@ class ArucoGraspNode : public rclcpp::Node
         void handle_accepted(const std::shared_ptr<GoalHandleGraspStep> goal_handle){
             step_handle_ = goal_handle;
             const std::string cmd = goal_handle->get_goal()->command;
+            side_ = goal_handle->get_goal()->side;
             RCLCPP_INFO(get_logger(), "Step '%s'", cmd.c_str());
             if (cmd != "attach" && !move_client_->action_server_is_ready()){
                 finish_step(Outcome::kAborted, "MoveArm action server not available");
@@ -362,8 +367,15 @@ class ArucoGraspNode : public rclcpp::Node
                 if (!attached_) return "the wall is not attached";
                 if (cmd == "lift")
                     send_move(backed_off(target_, lift_height_));
-                else if (cmd == "place")
+                else if (cmd == "place"){
+                    // deposit on the side chosen by the mission coordinator: the right one is the left one
+                    // (place_position, place_yaw) mirrored about the axis of the base
+                    const double sign = (side_ == "right") ? -1.0 : 1.0;
+                    place_ = KDL::Frame(KDL::Rotation::RotZ(sign*place_yaw_)*KDL::Rotation::RotY(M_PI),
+                                        KDL::Vector(place_position_[0], sign*place_position_[1], target_.p.z()));
+                    RCLCPP_INFO(get_logger(), "Deposit on the %s", sign > 0 ? "left" : "right");
                     send_move(backed_off(place_, lift_height_));
+                }
                 else
                     send_move(backed_off(place_, drop_height_));
             }
@@ -405,6 +417,7 @@ class ArucoGraspNode : public rclcpp::Node
         bool releasing_ = false;
         bool waiting_attach_ = false;   // attach sent, waiting for the gripper state
         bool retry_ = false;            // the wall moved during 'grasp': new approach running
+        std::string side_;              // side of the deposit in the step being run (place)
 };
 
 int main(int argc, char** argv)

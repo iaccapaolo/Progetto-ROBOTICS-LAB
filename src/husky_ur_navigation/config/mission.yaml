@@ -20,6 +20,15 @@ mission_coordinator:
     approach_distance: 1.5     # m, base centre from the wall at that waypoint
     approach_min_distance: 1.0 # m, closest waypoint to the wall, if there is no room to turn farther
     turn_radius: 0.70          # m, room needed to turn on the spot (the corners of the base sweep 0.65 m)
+    # Side of the deposit, chosen from the map before the grasp. Deposit on the left in arm_base_link: the same as
+    # place_position and place_yaw of aruco_grasp_node (husky_ur_control/config/kdl_param.yaml); the right one is its
+    # mirror image
+    deposit_position: [-0.10, 0.65]  # m
+    deposit_yaw: 1.5708        # rad
+    wall_size: [0.10, 0.40]    # m, wall seen from above: along its x axis, along its y axis
+    deposit_side: left         # side preferred when both have room
+    deposit_margin: 0.15       # m, no obstacle this close to the wall set down
+    deposit_room: 1.0          # m, more room than this counts the same (then the preferred side)
     # Arm poses by name: grasp point in arm_base_link, position (m) and orientation as roll, pitch, yaw (rad)
     poses:
       observation:             # camera above the marker, 40 cm above the wall
