@@ -66,7 +66,7 @@ verificabile in simulazione e con un commit.
 6.1 & Odometria con \texttt{robot\_localization} (capitolo~\ref{ch:odometria}) & fatto \\
 6.2 & Navigazione senza mappa, velocit\`a massima (capitolo~\ref{ch:senza-mappa}) & fatto \\
 6.3 & Visione senza marker, missione senza mappa (capitoli~\ref{ch:senza-marker} e~\ref{ch:piu-muri}) & fatto \\
-6.4 & Pi\`u muri, colore, lato del deposito, deposito con arredi (capitolo~\ref{ch:piu-muri}) & fatto \\
+6.4 & Pi\`u muri, colore, lato del deposito, capannone con arredi (capitolo~\ref{ch:piu-muri}) & fatto \\
 6  & Altre estensioni (sezione~\ref{sec:estensioni}) & da fare \\
 \bottomrule
 \end{tabularx}
@@ -95,13 +95,13 @@ Progetto-ROBOTICS-LAB/
     |   |-- config/localization.yaml     EKF: ruote e giroscopio
     |   |-- launch/gazebo.launch.py      robot in Gazebo (come iiwa.launch.py)
     |   |-- models/wall/, wall_plain/    il muro, con e senza marker
-    |   |-- models/                      arredi del deposito (Gazebo Fuel)
+    |   |-- models/                      arredi di warehouse (Gazebo Fuel)
     |   |-- scripts/start_simulation.py  avvio a controller pronti
     |   |-- scripts/magnet_gripper.py    pinza con un giunto per muro
     |   |-- worlds/arena.sdf             due stanze, porta chiusa dal muro
     |   |-- worlds/wall.sdf, wall_plain.sdf  il muro davanti al robot (solo braccio)
     |   |-- worlds/office.sdf            mai mappato, due muri (office_test: blocco grigio)
-    |   |-- worlds/warehouse.sdf         deposito mai mappato, tre muri
+    |   |-- worlds/warehouse.sdf         capannone mai mappato, tre muri
     |   `-- urdf/
     |       |-- husky_ur.urdf.xacro      base + braccio + sensori + pinza
     |       |-- arm.ros2_control.xacro   interfacce ros2_control del braccio

@@ -290,7 +290,14 @@ aspetta la risposta e poi il risultato con
 che \texttt{BasicNavigator} usa per Nav2; se il tempo scade annulla il goal.
 Un passo \`e riuscito solo con stato \texttt{SUCCEEDED} e \texttt{success}
 vero. I timeout sono 60~s per l'allineamento e 30~s per un moto o un passo
-della presa. La missione si ferma al primo errore e scrive in quale fase.
+della presa. La missione si ferma al primo errore e scrive in quale fase,
+salvo tre ripieghi: una navigazione fallita senza un muro in vista viene
+ripetuta fino a 3 volte; dopo una rimozione, una manovra di recupero senza un
+nuovo ostacolo fa solo reinviare il goal; se Nav2 non raggiunge il punto
+davanti al muro (capitolo~\ref{ch:piu-muri}), l'allineamento parte da dove
+si trova la base. Prima della navigazione il braccio va nella posa di
+trasporto, e dalla fase 6.4 il lato del deposito si sceglie prima della posa
+di osservazione (sezione~\ref{sec:deposito}).
 
 \begin{itemize}
   \item \textbf{Nuovi tentativi} solo per \texttt{approach} (il marker pu\`o
@@ -302,7 +309,7 @@ della presa. La missione si ferma al primo errore e scrive in quale fase.
   \item \textbf{Pulizia dei costmap} (\fn{clearAllCostmaps}): il muro tolto
         vi resta segnato, e Nav2 potrebbe vedere ancora il passaggio chiuso.
   \item \textbf{Una sequenza, non una macchina a stati}: la missione \`e
-        lineare e si ferma al primo errore. Basiri et al.\ usano SMACH, che
+        lineare, con pochi ripieghi. Basiri et al.~\cite{basiri2021} usano SMACH, che
         servirebbe con rami e recuperi diversi.
 \end{itemize}
 

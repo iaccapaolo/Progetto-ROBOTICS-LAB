@@ -54,7 +54,7 @@ pacchetto o da un articolo, senza copiarne il codice.
 \file{maps/arena.pgm}, \file{arena.yaml} & Generato & costruita con \texttt{slam\_toolbox}, salvata con \texttt{map\_saver\_cli} \\
 \file{scripts/cmd\_vel\_relay.py} & Nuovo & publisher e subscriber \texttt{rclpy} standard \\
 \file{scripts/blocked\_passage.py} & Corso (\texttt{ros2\_fra2mo}) & da \file{reach\_goal.py} (esempio di \texttt{nav2\_simple\_commander}, Samsung Research America); rilevamento del blocco e verifica dell'ostacolo nel costmap nuovi \\
-\file{src/laser\_align\_node.cpp} & Nuovo, su schema del Corso & struttura di publisher e subscriber di \texttt{ros2\_package}; segmentazione \emph{jump distance} di \texttt{laser\_segmentation} e divisione negli spigoli di \emph{split-and-merge} (Idea); retta con i minimi quadrati totali (metodo standard); allineamento da Basiri et al. (Idea); action server dal tutorial di ROS~2 \\
+\file{src/laser\_align\_node.cpp} & Nuovo, su schema del Corso & struttura di publisher e subscriber di \texttt{ros2\_package}; segmentazione \emph{jump distance} di \texttt{laser\_segmentation} e divisione negli spigoli di \emph{split-and-merge} (Idea); retta con i minimi quadrati totali (metodo standard); allineamento da Basiri et al.~\cite{basiri2021} (Idea); action server dal tutorial di ROS~2 \\
 \file{scripts/mission\_coordinator.py} & Nuovo, su codice del Corso & eredita da \file{blocked\_passage.py} (\file{reach\_goal.py}); client delle action dal tutorial di ROS~2 (Python) \\
 \file{config/mission.yaml} & Nuovo & nella forma dei file di parametri del corso \\
 \file{launch/mission.launch.py} & Corso (\texttt{ros2\_fra2mo}) & struttura di \file{fra2mo\_navigation.launch.py}; gruppo con ambito, ritardo e condizioni del pacchetto \texttt{launch} \\

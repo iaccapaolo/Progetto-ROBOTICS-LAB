@@ -97,7 +97,7 @@ Limite: la navigazione su terreno non piano richiederebbe un lidar 3D
 (separazione del terreno, mappe di elevazione, SLAM 3D), perch\'e il piano di
 scansione del lidar 2D si inclina con la base.
 
-\paragraph{Localizzazione GPS all'aperto.} Come in Basiri et al.: doppio EKF
+\paragraph{Localizzazione GPS all'aperto.} Come in Basiri et al.~\cite{basiri2021}: doppio EKF
 (locale in \texttt{odom}, globale in \texttt{map}) con
 \texttt{navsat\_transform\_node} al posto di AMCL, in un mondo all'aperto con
 coordinate geografiche. Non nell'arena al chiuso, dove il segnale GPS non
@@ -129,7 +129,7 @@ facce verticali visibili, o il confronto tra pi\`u immagini, renderebbe la
 stima indipendente dal lidar.
 
 \paragraph{Ingombro con il braccio.} Nella posa di trasporto il punto di presa
-sporge di 15~cm dall'ingombro di Nav2. Con ostacoli alti (il deposito) serve un
+sporge di 15~cm dall'ingombro di Nav2. Con ostacoli alti (mondo \texttt{warehouse}) serve un
 ingombro allungato in avanti, o una posa di trasporto pi\`u raccolta.
 
 \paragraph{Comandi della base.}

@@ -4,6 +4,9 @@
 Ogni fase \`e stata verificata in simulazione prima del commit. Le prove sono
 state eseguite sia con la GUI di Gazebo sia in container di prova senza
 grafica (\texttt{gz\_args:="-s -v 1 empty.sdf"}).
+La configurazione consegnata usa il passo della fisica di 3~ms
+(sezione~\ref{sec:passo-fisica}); le prove indicate con 1 o 2~ms sono state
+fatte prima e non sono state ripetute.
 
 \section{Base e sensori (fase 1)}
 
@@ -223,7 +226,7 @@ alla fine del progetto.
   \item \textbf{Odometria (6.1)}: in una prova con diverse rotazioni sul posto,
         errore di orientamento di $0{,}06^\circ$ con l'EKF contro $21^\circ$
         con le sole ruote (capitolo~\ref{ch:odometria}).
-  \item \textbf{Navigazione senza mappa (6.2)}: stanza C del mondo
+  \item \textbf{Navigazione senza mappa (6.2)}: terza stanza del mondo
         \texttt{office} raggiunta in circa 14~s a velocit\`a massima.
   \item \textbf{Visione senza marker (6.3)}: posa dalla profondit\`a uguale
         a quella ArUco entro 0{,}1~mm nel piano, 1{,}2~mm in quota e
@@ -242,7 +245,7 @@ alla fine del progetto.
         missione fermata; muro gi\`a posato o celle sconosciute sulla sinistra
         $\to$ destra; base ruotata di $90^\circ$ $\to$ lato giusto. Deposito a
         destra provato con la sequenza manuale nel mondo \texttt{wall}.
-  \item \textbf{Deposito, tre muri}: con il mondo definitivo e la fisica a
+  \item \textbf{Mondo \texttt{warehouse}, tre muri}: con il mondo definitivo e la fisica a
         3~ms, missione completata in 107{,}0~s, giro iniziale compreso, senza
         avvisi di collisione e con la presa sempre al primo tentativo.
         Allineamenti con la faccia a 0{,}769--0{,}770~m, errore di posizione di
@@ -253,7 +256,7 @@ alla fine del progetto.
         scansione, divisa negli spigoli, ha riconosciuto il muro a 5{,}2~m e ne
         ha dato la normale: il punto davanti al muro \`e finito sulla normale
         giusta e la base \`e arrivata davanti alla faccia.
-  \item \textbf{Deposito, versioni precedenti}: con le collisioni originali,
+  \item \textbf{Mondo \texttt{warehouse}, versioni precedenti}: con le collisioni originali,
         missione completata in 101{,}7~s, con allineamenti entro 3--4~cm.
         Senza la divisione negli spigoli, la missione si \`e fermata a
         \texttt{wall\_2}: la telecamera ne aveva
@@ -261,7 +264,7 @@ alla fine del progetto.
         al muro \`e finito sulla normale sbagliata, la base \`e arrivata a
         circa $70^\circ$ dalla faccia e l'allineamento, con la retta sull'intera
         L, si \`e interrotto (\texttt{too close to the wall}).
-  \item \textbf{Braccio con la fisica a 3~ms}: nella missione nel deposito
+  \item \textbf{Braccio con la fisica a 3~ms}: nella missione nel mondo \texttt{warehouse}
         i moti senza carico finiscono entro 0{,}3~mm, i ritorni dal deposito
         entro 1{,}1~mm; il trasporto del muro al deposito finisce con
         0{,}85--1{,}37~mm (picco di 4{,}6~mm e 24~mrad durante il moto), contro
