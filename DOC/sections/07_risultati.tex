@@ -242,15 +242,30 @@ alla fine del progetto.
         missione fermata; muro gi\`a posato o celle sconosciute sulla sinistra
         $\to$ destra; base ruotata di $90^\circ$ $\to$ lato giusto. Deposito a
         destra provato con la sequenza manuale nel mondo \texttt{wall}.
-  \item \textbf{Deposito, tre muri}: missione completata in 101{,}7~s, senza
-        avvisi di collisione, presa sempre al primo tentativo, allineamenti con
-        3--4~cm di errore di posizione, depositi a destra, destra e sinistra
-        (prima delle collisioni semplificate). Con il mondo corretto la
-        missione si \`e fermata a \texttt{wall\_2}: la telecamera ne aveva
+  \item \textbf{Deposito, tre muri}: con il mondo definitivo e la fisica a
+        3~ms, missione completata in 107{,}0~s, giro iniziale compreso, senza
+        avvisi di collisione e con la presa sempre al primo tentativo.
+        Allineamenti con la faccia a 0{,}769--0{,}770~m, errore di posizione di
+        2{,}9--4{,}6~cm e di orientamento di 0{,}001--0{,}003~rad. Depositi a
+        destra, destra e sinistra; accanto a \texttt{wall\_2} la sinistra aveva
+        0{,}10~m, sotto il margine, per la cassa. La telecamera ha stimato
+        l'imbardata di \texttt{wall\_2} in 1{,}03~rad invece di $-0{,}26$, ma la
+        scansione, divisa negli spigoli, ha riconosciuto il muro a 5{,}2~m e ne
+        ha dato la normale: il punto davanti al muro \`e finito sulla normale
+        giusta e la base \`e arrivata davanti alla faccia.
+  \item \textbf{Deposito, versioni precedenti}: con le collisioni originali,
+        missione completata in 101{,}7~s, con allineamenti entro 3--4~cm.
+        Senza la divisione negli spigoli, la missione si \`e fermata a
+        \texttt{wall\_2}: la telecamera ne aveva
         stimato l'imbardata in 0{,}96~rad invece di $-0{,}26$, il punto davanti
         al muro \`e finito sulla normale sbagliata, la base \`e arrivata a
         circa $70^\circ$ dalla faccia e l'allineamento, con la retta sull'intera
         L, si \`e interrotto (\texttt{too close to the wall}).
+  \item \textbf{Braccio con la fisica a 3~ms}: nella missione nel deposito
+        i moti senza carico finiscono entro 0{,}3~mm, i ritorni dal deposito
+        entro 1{,}1~mm; il trasporto del muro al deposito finisce con
+        0{,}85--1{,}37~mm (picco di 4{,}6~mm e 24~mrad durante il moto), contro
+        3{,}5~mm con 2~ms nell'arena, e il moto successivo torna a 0{,}3~mm.
   \item \textbf{Muro visto di spigolo} (sezione~\ref{sec:spigolo}), su
         scansioni sintetiche con la risoluzione del lidar: normale della
         faccia con errore di 0{,}001--0{,}009~rad tra $0^\circ$ e $70^\circ$
