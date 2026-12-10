@@ -27,7 +27,7 @@ def generate_launch_description():
     remove_wall = LaunchConfiguration('remove_wall')
 
     declared_arguments = [
-        DeclareLaunchArgument('world', default_value='arena', description='World: arena, office or wall'),
+        DeclareLaunchArgument('world', default_value='arena', description='World: arena, office, office_test, warehouse or wall'),
         DeclareLaunchArgument('rviz', default_value='true', description='Start RViz'),
         DeclareLaunchArgument('mission', default_value='true',
                               description='Start the mission coordinator; false: all the nodes, steps by hand'),

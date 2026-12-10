@@ -193,8 +193,9 @@ evita di eseguire il passo mentre il costruttore aspetta il primo messaggio.
         attraverso il \texttt{controller\_manager}: il broadcaster pubblica a
         ogni ciclo e la coppia viene applicata al ciclo successivo. Con i
         50~Hz di partenza il ritardo sarebbe di 20~ms, troppo per un controllo
-        in coppia. La fisica di Gazebo gira a 1000~Hz: 500~Hz ne \`e un
-        sottomultiplo e il plugin aggiorna ogni due passi.
+        in coppia. Il plugin aggiorna i controller al massimo una volta per
+        passo della fisica: con i passi di 3~ms della fase 6.4 il ciclo
+        effettivo \`e 333~Hz (sezione~\ref{sec:passo-fisica}).
 \end{itemize}
 
 \section{Effetto del moto della base}

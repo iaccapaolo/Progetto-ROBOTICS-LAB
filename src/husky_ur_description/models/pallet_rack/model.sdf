@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<!-- Fuel model OpenRobotics/Pallet_Rack; changes for this project: one box collision, static, textures scaled to 1024 px, red and orange of the colour texture turned yellow. Static, with few collision boxes: the collision shapes cost the physics at every step also in a static model (with 349 shapes in the warehouse the simulation ran at less than half the real time) -->
+<sdf version="1.9">
+  <model name="pallet_rack">
+    <static>true</static>
+    <link name="link">
+      <visual name="visual">
+        <geometry><mesh><uri>model://pallet_rack/base_visual.glb</uri></mesh></geometry>
+      </visual>
+
+      <collision name="body">
+        <pose>0.000 0.000 1.524 0 0 0</pose>
+        <geometry><box><size>2.591 1.372 3.048</size></box></geometry>
+      </collision>
+    </link>
+  </model>
+</sdf>

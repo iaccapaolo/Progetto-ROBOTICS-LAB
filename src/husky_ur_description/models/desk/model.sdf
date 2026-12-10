@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<!-- Fuel model OpenRobotics/Desk; changes for this project: box collisions, static. Static, with few collision boxes: the collision shapes cost the physics at every step also in a static model (with 349 shapes in the warehouse the simulation ran at less than half the real time) -->
+<sdf version="1.9">
+  <model name="desk">
+    <static>true</static>
+    <link name="link">
+      <visual name="visual">
+        <geometry><mesh><uri>model://desk/meshes/desk.obj</uri></mesh></geometry>
+      </visual>
+      <collision name="body">
+        <pose>-0.014 0 0.276 0 0 0</pose>
+        <geometry><box><size>0.491 0.844 0.552</size></box></geometry>
+      </collision>
+    </link>
+  </model>
+</sdf>

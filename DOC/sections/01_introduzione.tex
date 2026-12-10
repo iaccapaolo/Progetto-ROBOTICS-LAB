@@ -64,18 +64,21 @@ verificabile in simulazione e con un commit.
 5  & Integrazione: action, coordinatore della missione, launch unico & fatto \\
 6.0 & Codice pronto per le estensioni (sezione~\ref{sec:coesione}) & fatto \\
 6.1 & Odometria con \texttt{robot\_localization} (capitolo~\ref{ch:odometria}) & fatto \\
-6.2 & Navigazione senza mappa, velocit\`a massima (capitolo~\ref{ch:senza-mappa}) & in corso \\
-6.3 & Visione senza marker (capitolo~\ref{ch:senza-marker}) & in corso \\
-6  & Estensioni e miglioramenti (sezione~\ref{sec:estensioni}) & da fare \\
+6.2 & Navigazione senza mappa, velocit\`a massima (capitolo~\ref{ch:senza-mappa}) & fatto \\
+6.3 & Visione senza marker, missione senza mappa (capitoli~\ref{ch:senza-marker} e~\ref{ch:piu-muri}) & fatto \\
+6.4 & Pi\`u muri, colore, lato del deposito, deposito con arredi (capitolo~\ref{ch:piu-muri}) & in corso \\
+6  & Altre estensioni (sezione~\ref{sec:estensioni}) & da fare \\
 \bottomrule
 \end{tabularx}
 \end{center}
 
-Questo documento descrive lo stato del progetto al termine della fase 5: il
-braccio completo (controllo in coppia, pose cartesiane, presa e visione), la
-base che mappa l'arena, naviga, riconosce il passaggio bloccato e si allinea
-al muro, e la missione intera eseguita da un coordinatore attraverso action
-ROS~2, da un solo launch (capitolo~\ref{ch:integrazione}). I criteri di
+Questo documento descrive il braccio (controllo in coppia, pose cartesiane,
+presa e visione), la base che mappa, naviga, riconosce il passaggio bloccato e
+si allinea al muro, la missione eseguita da un coordinatore attraverso action
+ROS~2 da un solo launch (capitolo~\ref{ch:integrazione}) e le estensioni della
+fase 6: odometria con EKF, navigazione e missione in un ambiente mai mappato,
+muri senza marker riconosciuti da forma e colore, pi\`u muri
+(capitoli~\ref{ch:odometria}--\ref{ch:piu-muri}). I criteri di
 successo sono definiti; la loro misura su prove ripetute \`e ancora da fare. L'origine di ogni file di codice (corso, librerie, scritto per il
 progetto) \`e nell'appendice~\ref{app:origine}.
 
@@ -91,10 +94,14 @@ Progetto-ROBOTICS-LAB/
     |   |-- config/controllers.yaml
     |   |-- config/localization.yaml     EKF: ruote e giroscopio
     |   |-- launch/gazebo.launch.py      robot in Gazebo (come iiwa.launch.py)
-    |   |-- models/wall/                 il muro, con il marker (texture del corso)
+    |   |-- models/wall/, wall_plain/    il muro, con e senza marker
+    |   |-- models/                      arredi del deposito (Gazebo Fuel)
+    |   |-- scripts/start_simulation.py  avvio a controller pronti
+    |   |-- scripts/magnet_gripper.py    pinza con un giunto per muro
     |   |-- worlds/arena.sdf             due stanze, porta chiusa dal muro
-    |   |-- worlds/wall.sdf              mondo vuoto con il muro (solo braccio)
-    |   |-- worlds/office.sdf            mondo mai mappato, con un corridoio
+    |   |-- worlds/wall.sdf, wall_plain.sdf  il muro davanti al robot (solo braccio)
+    |   |-- worlds/office.sdf            mai mappato, due muri (office_test: blocco grigio)
+    |   |-- worlds/warehouse.sdf         deposito mai mappato, tre muri
     |   `-- urdf/
     |       |-- husky_ur.urdf.xacro      base + braccio + sensori + pinza
     |       |-- arm.ros2_control.xacro   interfacce ros2_control del braccio

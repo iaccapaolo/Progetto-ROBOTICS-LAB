@@ -110,10 +110,10 @@ e \texttt{arm\_grasp\_point} in Gazebo fanno parte di
 \end{itemize}
 
 \paragraph{Sgancio in pausa.} Allo spawn il robot cade di 17~cm e, agganciato,
-trascinerebbe il muro. Il launch del robot pubblica quindi su
-\topic{/arm/gripper/detach} con \texttt{ign topic} 4~s dopo lo spawn, mentre la
-simulazione \`e ancora in pausa, un secondo prima di toglierla: il muro non \`e
-mai agganciato mentre la simulazione gira.
+trascinerebbe il muro. \file{start\_simulation.py} sgancia quindi i muri
+mentre la simulazione \`e ancora in pausa, e la avvia solo quando tutti
+risultano sganciati: il muro non \`e mai agganciato mentre la simulazione
+gira.
 
 \paragraph{Bridge.} \texttt{ros\_gz\_bridge} porta in ROS i tre topic, come per
 i sensori: \texttt{attach} e \texttt{detach} da ROS a Gazebo (\texttt{]},
@@ -144,8 +144,8 @@ Il ciclo di controllo resta quello delle \topic{joint\_states}: dal passo
 successivo \texttt{cmd\_publisher} esegue il nuovo moto. Durante
 \texttt{start\_delay} vale $t = 0 < T$, quindi i goal sono rifiutati fino alla
 fine del primo moto. Il topic non conferma n\'e la fine del moto n\'e il
-rifiuto: i goal vanno mandati a braccio fermo. Il moto dura sempre 4~s di tempo
-simulato; se Gazebo va pi\`u lento del tempo reale dura di pi\`u
+rifiuto: i goal vanno mandati a braccio fermo. Il moto dura sempre $T$ di tempo
+simulato (1~s); se Gazebo va pi\`u lento del tempo reale dura di pi\`u
 sull'orologio. Dalla fase 5 lo stesso goal arriva anche dall'action \topic{/arm/move\_arm} (sezione~\ref{sec:movearm}).
 
 \section{Controllo dell'orientamento (MOD 15)}

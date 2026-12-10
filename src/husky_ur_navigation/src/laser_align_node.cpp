@@ -7,6 +7,8 @@
 // The goal is kept in the odom frame, so that the base reaches it also when the wall leaves the field of view.
 // At every scan, also without a goal, the node publishes on wall_segments the segments of the scan as long as the
 // wall face (Basiri et al., Sect. 3.4), for the detection of the blocked passage in blocked_passage.py.
+// A wall seen from a corner gives two faces in one piece of the scan (the long face and the end of the wall): the
+// pieces are split at their corners before their length is checked (phase 6.4).
 
 #include <algorithm>
 #include <cmath>
@@ -41,6 +43,7 @@ public:
   {
     search_angle_ = this->declare_parameter("search_angle", 0.5);         // rad, half width of the search cone
     jump_distance_ = this->declare_parameter("jump_distance", 0.10);      // m, gap that ends the wall segment
+    corner_distance_ = this->declare_parameter("corner_distance", 0.03);  // m, a point this far from the chord is a corner
     k_v_ = this->declare_parameter("k_v", 0.8);                           // 1/s, gain of the distance error
     k_w_ = this->declare_parameter("k_w", 1.0);                           // 1/s, gain of the bearing error
     max_v_ = this->declare_parameter("max_v", 0.25);                      // m/s
@@ -170,8 +173,37 @@ private:
     return line;
   }
 
+  // Faces of a piece of the scan (points in scan order): the piece is split at the point farthest from the chord
+  // between its ends, while that point is more than corner_distance from it (recursive split of the
+  // split-and-merge method). A wall seen from a corner gives its long face and its end
+  void split_at_corners(const std::vector<tf2::Vector3> & points, std::vector<std::vector<tf2::Vector3>> & faces) const
+  {
+    const int n = points.size();
+    if (n >= 3) {
+      const tf2::Vector3 & a = points.front();
+      const tf2::Vector3 chord = points.back() - a;
+      const double length = chord.length();
+      int corner = -1;
+      double farthest = corner_distance_;
+      for (int i = 1; i < n - 1 && length > 0.0; ++i) {
+        const double d = std::abs(chord.cross(points[i] - a).z()) / length;   // distance from the chord
+        if (d > farthest) {
+          farthest = d;
+          corner = i;
+        }
+      }
+      if (corner > 0) {
+        // the corner point belongs to both faces
+        split_at_corners(std::vector<tf2::Vector3>(points.begin(), points.begin() + corner + 1), faces);
+        split_at_corners(std::vector<tf2::Vector3>(points.begin() + corner, points.end()), faces);
+        return;
+      }
+    }
+    faces.push_back(points);
+  }
+
   // Segments of the scan as long as the wall face (Basiri et al., Sect. 3.4, Fig. 9): the scan is split at rays
-  // without echo and where two consecutive points are farther than jump_distance. Published for blocked_passage.py
+  // without echo, where two consecutive points are farther than jump_distance, and at corners. Published for blocked_passage.py
   // as centre and normal (x axis, from the base into the wall) in the base frame, at the time of the scan
   void publish_wall_segments(const sensor_msgs::msg::LaserScan & msg, const std::vector<tf2::Vector3> & points,
                              const std::vector<bool> & valid)
@@ -185,8 +217,13 @@ private:
       const bool ends = i == n || !valid[i] ||
         (!segment.empty() && points[i].distance(segment.back()) > jump_distance_);
       if (ends) {
-        if (static_cast<int>(segment.size()) >= min_points_) {
-          const Line line = fit_line(segment);
+        std::vector<std::vector<tf2::Vector3>> faces;
+        split_at_corners(segment, faces);
+        for (const auto & face : faces) {
+          if (static_cast<int>(face.size()) < min_points_) {
+            continue;
+          }
+          const Line line = fit_line(face);
           if (std::abs(line.length - wall_length_) <= length_tolerance_) {
             geometry_msgs::msg::Pose pose;
             pose.position.x = line.centre.x();
@@ -284,18 +321,35 @@ private:
 
     // Wall segment: points next to the seed, on both sides, until a jump larger than jump_distance or farther
     // than segment_radius from the seed (the wall is 0.40 m long: the edges of the door are not part of it)
-    std::vector<tf2::Vector3> wall;
+    int low = seed, high = seed;
     if (seed >= 0) {
-      const tf2::Vector3 & first = points[seed];
-      wall.push_back(first);
       for (int dir : {-1, 1}) {
-        tf2::Vector3 prev = first;
+        int last = seed;
         for (int i = seed + dir; i >= 0 && i < n; i += dir) {
-          if (!valid[i] || points[i].distance(prev) > jump_distance_ || points[i].distance(first) > segment_radius_) {
+          if (!valid[i] || points[i].distance(points[last]) > jump_distance_ ||
+            points[i].distance(points[seed]) > segment_radius_)
+          {
             break;
           }
-          wall.push_back(points[i]);
-          prev = points[i];
+          last = i;
+        }
+        (dir < 0 ? low : high) = last;
+      }
+    }
+    // Seen from a corner the segment holds the long face and the end of the wall: the face is the longest piece
+    // between the corners (the end is 0.10 m long). A face, not both: their common line would give a wrong normal
+    std::vector<tf2::Vector3> wall;
+    int faces_seen = 0;
+    if (seed >= 0) {
+      std::vector<std::vector<tf2::Vector3>> faces;
+      split_at_corners(std::vector<tf2::Vector3>(points.begin() + low, points.begin() + high + 1), faces);
+      faces_seen = faces.size();
+      double longest = -1.0;
+      for (const auto & face : faces) {
+        const double length = face.front().distance(face.back());
+        if (static_cast<int>(face.size()) >= min_points_ && length > longest) {
+          longest = length;
+          wall = face;
         }
       }
     }
@@ -322,9 +376,12 @@ private:
       }
       const double normal_yaw = std::atan2(normal.y(), normal.x());
 
-      // Safety: face closer than the circumscribed radius, the base would hit the wall while turning
+      // Safety: face closer than the circumscribed radius, the base would hit the wall while turning. Distance
+      // from the face itself, not from its line: seen from a corner, the base may be beside the wall, close to the
+      // line of the face but far from the face
       face_distance = normal.dot(c);
-      if (face_distance < min_clearance_) {
+      const double along = std::max(std::abs(normal.y() * c.x() - normal.x() * c.y()) - 0.5 * wall_length_, 0.0);
+      if (std::hypot(face_distance, along) < min_clearance_) {
         end_goal(Outcome::kAborted, "too close to the wall", face_distance, normal_yaw);
         return;
       }
@@ -354,8 +411,8 @@ private:
 
     // Diagnostics, once per second: wall visible, goal point (base frame), errors
     RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 1000,
-      "seen %d, points %zu, goal (%.2f, %.2f), e_p %.3f, e_psi %.3f, at_goal %d",
-      seen, wall.size(), gx, gy, e_p, e_psi, at_goal_);
+      "seen %d, points %zu, faces %d, goal (%.2f, %.2f), e_p %.3f, e_psi %.3f, at_goal %d",
+      seen, wall.size(), faces_seen, gx, gy, e_p, e_psi, at_goal_);
 
     // Action feedback at every scan (10 Hz)
     auto feedback = std::make_shared<AlignBase::Feedback>();
@@ -457,7 +514,7 @@ private:
 
 
 
-  double target_distance_, search_angle_, jump_distance_;
+  double target_distance_, search_angle_, jump_distance_, corner_distance_;
   double k_v_, k_w_, max_v_, max_w_, align_angle_;
   double tolerance_distance_, tolerance_angle_, tolerance_normal_;
   double reposition_distance_, track_distance_, hint_distance_, segment_radius_, lost_timeout_, min_clearance_;

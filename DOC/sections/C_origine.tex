@@ -28,8 +28,10 @@ pacchetto o da un articolo, senza copiarne il codice.
 \file{config/localization.yaml} & Libreria & da \file{localization.yaml} di \texttt{clearpath\_control} per l'A200; $\omega_z$ dell'IMU come in \texttt{clearpath\_generator\_common}; solo le velocit\`a delle ruote \\
 \file{config/controllers.yaml} & Libreria + Corso & parametri della base da \texttt{clearpath\_control} (moltiplicatore tarato); controller del braccio scritto all'inizio sul modello di \file{iiwa\_controllers.yaml} \\
 \file{launch/gazebo.launch.py} & Corso (\texttt{ros2\_sensors\_and\_actuators}) & struttura di \file{iiwa.launch.py}; percorso delle risorse come \texttt{clearpath\_gz}; avvio in pausa, sgancio della pinza, argomento \texttt{world} nuovi \\
-\file{worlds/wall.sdf}, \file{arena.sdf}, \file{office.sdf} & Libreria & dal mondo \file{empty.sdf} di Gazebo Fortress; muro, stanze e corridoio nuovi \\
-\file{models/wall/} & Nuovo + Corso & modello nella forma di \texttt{arucotag} del corso; texture \file{aruco-201.png} da \texttt{arucotag} (\texttt{ros2\_iiwa}) \\
+\file{worlds/*.sdf} & Libreria & dal mondo \file{empty.sdf} di Gazebo Fortress; muri, stanze, corridoio e deposito nuovi \\
+\file{models/} (arredi) & Libreria (Gazebo Fuel) & modelli statici con una scatola di collisione, texture ridotte, rosso e arancione resi gialli \\
+\file{scripts/start\_simulation.py}, \file{magnet\_gripper.py} & Nuovo, su schema del Corso & struttura dei nodi di \texttt{ros2\_package}; servizi di \texttt{controller\_manager} al posto dei suoi \texttt{spawner} \\
+\file{models/wall/}, \file{wall\_plain/} & Nuovo + Corso & modello nella forma di \texttt{arucotag} del corso; texture \file{aruco-201.png} da \texttt{arucotag} (\texttt{ros2\_iiwa}); \file{wall\_plain} senza marker \\
 \midrule
 \multicolumn{3}{l}{\textbf{\texttt{husky\_ur\_control}}} \\
 \file{include/*.h}, \file{kdl\_robot.cpp}, \file{kdl\_control.cpp}, \file{kdl\_planner.cpp} & Corso (\texttt{ros2\_kdl\_package}) & controllo e planner invariati; \texttt{KDLRobot}: catena tra link per nome, dimensioni dei Jacobiani, \texttt{setPayload} \\
@@ -52,7 +54,7 @@ pacchetto o da un articolo, senza copiarne il codice.
 \file{maps/arena.pgm}, \file{arena.yaml} & Generato & costruita con \texttt{slam\_toolbox}, salvata con \texttt{map\_saver\_cli} \\
 \file{scripts/cmd\_vel\_relay.py} & Nuovo & publisher e subscriber \texttt{rclpy} standard \\
 \file{scripts/blocked\_passage.py} & Corso (\texttt{ros2\_fra2mo}) & da \file{reach\_goal.py} (esempio di \texttt{nav2\_simple\_commander}, Samsung Research America); rilevamento del blocco e verifica dell'ostacolo nel costmap nuovi \\
-\file{src/laser\_align\_node.cpp} & Nuovo, su schema del Corso & struttura di publisher e subscriber di \texttt{ros2\_package}; segmentazione \emph{jump distance} di \texttt{laser\_segmentation} (Idea); retta con i minimi quadrati totali (metodo standard); allineamento da Basiri et al. (Idea); action server dal tutorial di ROS~2 \\
+\file{src/laser\_align\_node.cpp} & Nuovo, su schema del Corso & struttura di publisher e subscriber di \texttt{ros2\_package}; segmentazione \emph{jump distance} di \texttt{laser\_segmentation} e divisione negli spigoli di \emph{split-and-merge} (Idea); retta con i minimi quadrati totali (metodo standard); allineamento da Basiri et al. (Idea); action server dal tutorial di ROS~2 \\
 \file{scripts/mission\_coordinator.py} & Nuovo, su codice del Corso & eredita da \file{blocked\_passage.py} (\file{reach\_goal.py}); client delle action dal tutorial di ROS~2 (Python) \\
 \file{config/mission.yaml} & Nuovo & nella forma dei file di parametri del corso \\
 \file{launch/mission.launch.py} & Corso (\texttt{ros2\_fra2mo}) & struttura di \file{fra2mo\_navigation.launch.py}; gruppo con ambito, ritardo e condizioni del pacchetto \texttt{launch} \\

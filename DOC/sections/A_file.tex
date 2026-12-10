@@ -154,7 +154,7 @@ I percorsi che iniziano con \file{urdf/}, \file{config/}, \file{launch/} o
   \item \modif{} \file{husky\_ur\_navigation/config/navigation.yaml}: Nav2 legge l'odometria filtrata
 \end{itemize}
 
-\section*{Fase 6.2 --- Navigazione senza mappa (in corso)}
+\section*{Fase 6.2 --- Navigazione senza mappa}
 \begin{itemize}[nosep]
   \item \modif{} \file{launch/husky\_navigation.launch.py}: argomento \texttt{use\_slam}, mappa salvata e AMCL o SLAM e Nav2
   \item \modif{} \file{launch/husky\_slam.launch.py}: argomenti \texttt{remove\_wall}, \texttt{rviz}
@@ -165,7 +165,7 @@ I percorsi che iniziano con \file{urdf/}, \file{config/}, \file{launch/} o
   \item \modif{} \file{src/laser\_align\_node.cpp}: \fn{check\_lost} doppio della fase 6.0 tolto
 \end{itemize}
 
-\section*{Fase 6.3 --- Visione senza marker (in corso)}
+\section*{Fase 6.3 --- Visione senza marker e missione senza mappa}
 \begin{itemize}[nosep]
   \item \nuovo{} \file{husky\_ur\_control/src/wall\_detector\_node.cpp}: posa del muro dalla profondit\`a con PCL
   \item \modif{} \file{husky\_ur\_control/CMakeLists.txt}, \file{package.xml}: PCL, \texttt{cv\_bridge}, \texttt{image\_geometry}, \texttt{tf2\_eigen}, \texttt{pcl\_conversions}
@@ -173,4 +173,26 @@ I percorsi che iniziano con \file{urdf/}, \file{config/}, \file{launch/} o
   \item \modif{} \file{kdl\_robot.cpp}, \file{ros2\_kdl\_node.cpp}: calcoli ripetuti tolti
   \item \modif{} \file{blocked\_passage.py}, \file{husky\_ur\_navigation/package.xml}: controllo dell'ostacolo con NumPy
   \item \modif{} \file{README.md}: riscritto in italiano, con crediti e origine del codice
+  \item \nuovo{} \file{models/wall\_plain/}, \file{worlds/wall\_plain.sdf}: muro senza marcatore
+  \item \modif{} \file{wall\_detector\_node.cpp}: muro visto da lontano, \topic{/wall\_detector/far}
+  \item \modif{} \file{blocked\_passage.py}, \file{laser\_align\_node.cpp}: segmenti della scansione, blocco riconosciuto da scansione e telecamera, \texttt{wall\_hint}
+  \item \modif{} \file{AlignBase.action}: campo \texttt{wall\_hint}
+  \item \modif{} \file{mission\_coordinator.py}, \file{mission.yaml}: giro iniziale, posa di trasporto, punto davanti al muro
+\end{itemize}
+
+\section*{Fase 6.4 --- Pi\`u muri (in corso)}
+\begin{itemize}[nosep]
+  \item \nuovo{} \file{scripts/magnet\_gripper.py}: pinza con un giunto staccabile per muro
+  \item \nuovo{} \file{scripts/start\_simulation.py}: avvio della simulazione a controller pronti
+  \item \modif{} \file{gripper.urdf.xacro}, \file{husky\_ur.urdf.xacro}, \file{gazebo.launch.py}: un giunto per ogni muro \texttt{wall\_N} del mondo
+  \item \modif{} \file{sensors.urdf.xacro}: telecamera a $320 \times 240$ e 10~Hz
+  \item \modif{} \file{worlds/*.sdf}: passo della fisica di 3~ms; \file{office.sdf} con due muri
+  \item \nuovo{} \file{worlds/office\_test.sdf}, \file{worlds/warehouse.sdf}: blocco grigio; deposito con tre muri
+  \item \nuovo{} \file{models/} (arredi): modelli di Gazebo Fuel adattati
+  \item \modif{} \file{wall\_detector\_node.cpp}, \file{husky\_ur\_kdl.launch.py}: colore dei punti, immagine a colori
+  \item \modif{} \file{GraspStep.action}, \file{aruco\_grasp\_node.cpp}: campo \texttt{side}, deposito a destra
+  \item \modif{} \file{mission\_coordinator.py}, \file{blocked\_passage.py}, \file{mission.yaml}: missione ripetuta, memoria dei muri, lato del deposito
+  \item \modif{} \file{laser\_align\_node.cpp}: tratti della scansione divisi negli spigoli
+  \item \modif{} \file{navigation.yaml}: punto inseguito pi\`u vicino
+  \item \modif{} \file{kdl\_param.yaml}: moti di 1~s, \texttt{trajectory\_len} 333
 \end{itemize}

@@ -81,7 +81,7 @@ and client (C++)'': \fn{create\_server} con tre callback.
 Nel tutorial \fn{handle\_accepted} avvia un thread con un ciclo che lavora e
 dorme. Nei nodi del progetto quel ciclo esiste gi\`a: in
 \texttt{ros2\_kdl\_node} \`e il passo di controllo a ogni messaggio dei joint
-state (500~Hz), in \texttt{laser\_align\_node} la callback della scansione
+state (333~Hz con la fisica a 3~ms), in \texttt{laser\_align\_node} la callback della scansione
 (10~Hz). Quindi \fn{handle\_accepted} avvia solo il moto, e il ciclo
 pubblica il feedback, controlla \fn{is\_canceling()} e chiude il goal.
 L'executor \`e single-thread ed esegue una callback alla volta: senza thread
@@ -123,15 +123,13 @@ Nel ciclo di controllo:
 Un goal rifiutato non ha risultato: il client vede solo il rifiuto, il
 motivo (per esempio \texttt{beyond max\_reach}) \`e nel log del nodo.
 
-\paragraph{Moti di 2~s.} Per accelerare la missione la durata dei moti
-\`e passata da 4 a 2~s, e l'accelerazione da 1 a 0{,}5~s. Il passo di
-integrazione del nodo del corso \`e $dt = T/N$, con $N$ =
-\texttt{trajectory\_len}: perch\'e resti 2~ms, un passo per messaggio dei
-joint state, $N$ \`e sceso da 2000 a 1000. Cambiando solo $T$, $dt$ sarebbe
-1~ms: il riferimento avanzerebbe a met\`a del tempo vero e le velocit\`a di
-giunto integrate in $q_d$ sarebbero sbagliate di un fattore 2. Sul moto pi\`u
-lungo (\texttt{place}, circa 0{,}6~m con il muro) la velocit\`a massima \`e
-$L/(T - t_a) = 0{,}4$~m/s e l'accelerazione $0{,}8$~m/s$^2$.
+\paragraph{Durata dei moti.} Per accelerare la missione ogni moto dura 1~s,
+di cui 0{,}2~s di accelerazione. Il passo di integrazione del nodo del corso
+\`e $dt = T/N$, con $N$ = \texttt{trajectory\_len} = 333: un passo per
+messaggio dei giunti con la fisica a 3~ms (sezione~\ref{sec:passo-fisica}).
+Una rampa pi\`u corta abbasserebbe la velocit\`a massima, $1/(T - t_a)$ del
+percorso al secondo, ma con 0{,}25~s il moto dal deposito alla posa di
+osservazione richiedeva 3{,}2~rad/s, oltre il limite dell'UR5e ($\pi$~rad/s).
 
 \section{\texttt{AlignBase} in \texttt{laser\_align\_node} (5.3)}
 \label{sec:alignbase}
@@ -215,11 +213,9 @@ Parametro nuovo & Valore & Significato \\
 \end{tabular}
 \end{center}
 
-\textbf{Limite.} Un muro visto di spigolo, per esempio ruotato di
-$90^\circ$, mostra due facce: i punti formano una L, la segmentazione la
-tiene unita e la retta \`e una via di mezzo. Nell'arena non succede, perch\'e
-la base arriva davanti alla faccia larga; la correzione \`e nel
-capitolo~\ref{ch:sviluppi}.
+Un muro visto di spigolo mostra due facce a L: dalla fase 6.4 il segmento
+viene diviso negli spigoli e l'allineamento usa la faccia lunga
+(sezione~\ref{sec:spigolo}).
 
 \section{\texttt{GraspStep} in \texttt{aruco\_grasp\_node} (5.4)}
 \label{sec:graspstep}

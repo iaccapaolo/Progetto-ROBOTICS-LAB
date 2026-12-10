@@ -62,12 +62,6 @@ $(0{,}640;\ 0{,}133;\ 0{,}340)$ e l'orientamento resta quello iniziale
 (quaternione $(0;\ 0{,}707;\ 0{,}001;\ 0{,}707)$). La traiettoria circolare
 (\texttt{traj\_type:=circular}) non \`e ancora stata provata.
 
-\paragraph{Nodo precedente.} Con \texttt{arm\_control\_node}, il nodo scritto
-prima di passare a quello del corso, i goal arrivavano da un topic: su quattro
-rette in sequenza, anche con la base in moto, l'errore massimo era tra 0{,}11 e
-0{,}37~mm e quello finale tra 0{,}09 e 0{,}13~mm. Il nodo del corso d\`a
-risultati uguali o migliori.
-
 \section{Orientamento e presa (fase 2d)}
 
 Le prove sono state eseguite nel mondo \file{wall.sdf}, con profilo
@@ -220,6 +214,55 @@ su prove ripetute (criteri della fase 5).
         stati misurati su prove ripetute.
 \end{itemize}
 
+\section{Estensioni (fase 6)}
+
+Prove singole, salvo dove indicato: la verifica su 10 missioni \`e prevista
+alla fine del progetto.
+
+\begin{itemize}
+  \item \textbf{Odometria (6.1)}: in una prova con diverse rotazioni sul posto,
+        errore di orientamento di $0{,}06^\circ$ con l'EKF contro $21^\circ$
+        con le sole ruote (capitolo~\ref{ch:odometria}).
+  \item \textbf{Navigazione senza mappa (6.2)}: stanza C del mondo
+        \texttt{office} raggiunta in circa 14~s a velocit\`a massima.
+  \item \textbf{Visione senza marker (6.3)}: posa dalla profondit\`a uguale
+        a quella ArUco entro 0{,}1~mm nel piano, 1{,}2~mm in quota e
+        $0{,}12^\circ$ (capitolo~\ref{ch:senza-marker}). Missione nell'arena
+        senza mappa completata in 52{,}9~s, giro iniziale compreso, con il muro
+        riconosciuto a 3{,}45~m.
+  \item \textbf{Due muri in \texttt{office} (6.4)}: missione completata in
+        82{,}8~s, senza avvisi di collisione n\'e manovre di recupero oltre al
+        giro iniziale, presa al primo tentativo, errore finale del braccio
+        sotto 0{,}71~mm (fisica a 2~ms).
+  \item \textbf{Colore}: in \texttt{office} il muro \`e stato accettato con il
+        91--100\% di punti rossi da 1 a 4{,}2~m; in \texttt{office\_test} il
+        blocco grigio della forma del muro \`e stato scartato con lo 0\%.
+  \item \textbf{Lato del deposito}: su mappe sintetiche, parete a 0{,}80~m
+        sulla sinistra $\to$ destra; ostacoli su entrambi i lati $\to$
+        missione fermata; muro gi\`a posato o celle sconosciute sulla sinistra
+        $\to$ destra; base ruotata di $90^\circ$ $\to$ lato giusto. Deposito a
+        destra provato con la sequenza manuale nel mondo \texttt{wall}.
+  \item \textbf{Deposito, tre muri}: missione completata in 101{,}7~s, senza
+        avvisi di collisione, presa sempre al primo tentativo, allineamenti con
+        3--4~cm di errore di posizione, depositi a destra, destra e sinistra
+        (prima delle collisioni semplificate). Con il mondo corretto la
+        missione si \`e fermata a \texttt{wall\_2}: la telecamera ne aveva
+        stimato l'imbardata in 0{,}96~rad invece di $-0{,}26$, il punto davanti
+        al muro \`e finito sulla normale sbagliata, la base \`e arrivata a
+        circa $70^\circ$ dalla faccia e l'allineamento, con la retta sull'intera
+        L, si \`e interrotto (\texttt{too close to the wall}).
+  \item \textbf{Muro visto di spigolo} (sezione~\ref{sec:spigolo}), su
+        scansioni sintetiche con la risoluzione del lidar: normale della
+        faccia con errore di 0{,}001--0{,}009~rad tra $0^\circ$ e $70^\circ$
+        e fino a 4{,}5~m, contro 0{,}05--0{,}15~rad senza la divisione negli
+        spigoli. Con una base cinematica simulata, dal punto di avvicinamento
+        della missione fallita l'allineamento termina con 0{,}003~rad di
+        errore, a 0{,}73~m dalla faccia e 0{,}16~m di lato (entro la tolleranza
+        del punto); prima si interrompeva.
+  \item \textbf{Avvio}: con l'attesa fissa di 5~s il braccio \`e caduto in 1
+        avvio su 8, con \file{start\_simulation.py} in nessuno di 8.
+\end{itemize}
+
 \section{Problemi incontrati}
 
 \begin{longtable}{p{4.3cm}p{10.9cm}}
@@ -229,30 +272,17 @@ su prove ripetute (criteri della fase 5).
 \endhead
 Il braccio cade allo spawn (2b) &
 Con l'interfaccia \texttt{effort} i giunti sono in coppia nulla prima che i
-controller siano attivi. Avvio in pausa, spawner con
-\texttt{--switch-timeout}, avvio della simulazione dopo 5~s
-(sezione~\ref{sec:pausa}). \\
+controller siano attivi. Avvio in pausa, simulazione avviata solo a controller
+pronti (sezione~\ref{sec:pausa}). \\
 Posa iniziale singolare (2c) &
 Braccio dritto: $\sigma_{min} = 0$. Nuova posa con gomito piegato. \\
 Goal irraggiungibile (2c) &
 Il riferimento finisce nella singolarit\`a del braccio steso e non si
 riprende. Il punto finale deve restare entro circa 0{,}80~m
 (sezione~\ref{sec:reach}). \\
-\texttt{process has died}, exit code $-11$ (2c) &
-Nel nodo precedente, segmentation fault: \texttt{ref\_robot\_->addEE()}
-chiamato prima di creare \texttt{ref\_robot\_} (puntatore vuoto). Senza nodo il
-braccio riceveva coppia nulla e cadeva. Corretto l'ordine delle istruzioni. \\
 Errore di 30--50~mm a inizio retta (2c) &
 Il robot nasce a 0{,}3~m e cade sul pavimento mentre la traiettoria parte.
 Attesa \texttt{start\_delay} di 2~s (sezione~\ref{sec:delay}). \\
-Il braccio si affloscia con il nodo del corso (2c) &
-Il file dei parametri iniziava ancora con \texttt{arm\_control\_node:}: ROS~2
-applica i parametri solo al nodo con quel nome, e \texttt{ros2\_kdl\_node}
-usava i default (\texttt{cmd\_interface: position}, comandi su un topic che
-nessuno legge). Corretto il nome del nodo nel YAML. \\
-Compilazione fallita: \texttt{can't find .../launch} (2c) &
-Il CMakeLists del corso installa la cartella \file{launch/}, non ancora
-creata. Aggiunto \file{husky\_ur\_kdl.launch.py}. \\
 Il muro non compare, la simulazione resta in pausa (2d) &
 \texttt{worlds} mancava in \texttt{install(DIRECTORY ...)}, e in
 \texttt{gz\_args} mancava lo spazio dopo \texttt{-v 1}: Gazebo riceveva
@@ -271,22 +301,6 @@ Marker non riconosciuto (3) &
 La texture del corso non ha margine bianco e il muro \`e scuro: marker
 appoggiato su una piastra bianca. A 15~cm non entra nell'immagine: posa di
 osservazione a 30~cm. \\
-\texttt{tf2/exceptions.h: No such file} (3) &
-\texttt{tf2} e \texttt{tf2\_ros} trovati con \texttt{find\_package} ma non
-aggiunti ad \texttt{ament\_target\_dependencies} del nodo, che collega al
-target i percorsi degli header. \\
-\texttt{ros2 topic}: \texttt{!rclpy.ok()} (3) &
-Daemon di \texttt{ros2cli} in uno stato non valido: \texttt{ros2 daemon stop}
-oppure l'opzione \texttt{--no-daemon}. \\
-Terminale intasato (3) &
-Una riga di errore a ogni passo, 500 al secondo: sostituita da una riga a
-inizio e una a fine moto. \\
-\texttt{FileNotFoundError} su \file{models/wall/model.sdf} (4) &
-Il modello era nella cartella \file{worlds/} e \file{models} non era in
-\texttt{install(DIRECTORY ...)}. \\
-\texttt{Unable to read file arena.sdf} (4) &
-Il file conteneva solo un frammento del mondo: va scritto completo, con
-sistemi, luce e suolo come \file{wall.sdf}. \\
 \texttt{map\_saver\_cli}: \texttt{Failed to spin map subscription} (4) &
 Timeout di default troppo breve: \texttt{-p save\_map\_timeout:=10.0}. \\
 Mappa ruotata di $55^\circ$ (4) &
@@ -300,10 +314,6 @@ Pareti doppie, stanza ruotata di $25^\circ$ (4) &
 Lidar di $180^\circ$, rotazioni skid-steer che slittano, arena senza dettagli,
 grafo troppo fitto. \texttt{minimum\_travel} 0{,}2, \texttt{HuberLoss},
 odometria tarata, rotazioni lente (sezione~\ref{sec:slam}). \\
-\texttt{No executable found} (4) &
-\file{blocked\_passage.py} non era in \texttt{install(PROGRAMS ...)} del
-\file{CMakeLists.txt}; \file{src/laser\_align\_node.cpp} non era nella
-cartella \file{src/} del pacchetto. \\
 \texttt{failed to send response} sul servizio \texttt{get\_state} (4) &
 Avviso di FastDDS: la risposta al primo servizio pu\`o perdersi se il canale di
 ritorno non \`e ancora collegato. \texttt{BasicNavigator} la aspetta senza
@@ -339,23 +349,10 @@ sotto 0{,}60~m (sezione~\ref{sec:alignbase}). \\
 Muro perso con il muro vicino (5) &
 Il lidar vede solo davanti a s\'e, 0{,}53~m davanti al centro della base:
 girando, il muro passava di fianco. Goal salvato nel frame \texttt{odom}. \\
-Muro ruotato di $90^\circ$ (5) &
-Due facce nella scansione, retta sbagliata. Fuori dall'arena; rimandato alla
-fase 6. \\
-Errore di compilazione dopo la modifica dei membri (5) &
-Sostituendo la riga dei membri, quella con \texttt{reposition\_distance\_} e
-\texttt{track\_distance\_} era stata cancellata: rimessa con
-\texttt{lost\_timeout\_}. \\
-\texttt{grasp}: braccio ``non all'avvicinamento'' (5) &
-Comparso dopo i moti a 2~s. \fn{arrived()} ora scrive la distanza della
-pinza dal goal; ricompilato il nodo, il problema non si \`e ripresentato. \\
 Marker tagliato nell'immagine (5) &
 Base fino a 15~cm pi\`u lontana del previsto e telecamera 7~cm dietro il
 punto di presa: terza fase dell'allineamento (2~cm) e osservazione in
 $x = 0{,}62$. \\
-\texttt{No executable found} per il coordinatore (5) &
-Lo script non era eseguibile: \texttt{chmod +x}, poi ricompilare, perch\'e
-\texttt{install(PROGRAMS)} copia anche i permessi. \\
 \texttt{No critics defined for FollowPath} (5) &
 Nel launch unico Nav2 riceveva \file{kdl\_param.yaml}: argomento
 \texttt{params\_file} con lo stesso nome nei due launch inclusi.

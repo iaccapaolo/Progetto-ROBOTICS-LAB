@@ -1,5 +1,6 @@
 # Goal: one step of the grasp sequence
 string command           # approach, grasp, attach, lift, place, lower, release
+string side              # place only: left or right of the base (empty: left)
 ---
 # Result
 bool success

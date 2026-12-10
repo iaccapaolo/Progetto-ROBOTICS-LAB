@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<!-- Fuel model OpenRobotics/MetalCabinet; changes for this project: box collisions, static. Static, with few collision boxes: the collision shapes cost the physics at every step also in a static model (with 349 shapes in the warehouse the simulation ran at less than half the real time) -->
+<sdf version="1.9">
+  <model name="metal_cabinet">
+    <static>true</static>
+    <link name="link">
+      <visual name="visual">
+        <geometry><mesh><uri>model://metal_cabinet/meshes/MetalCabinet.obj</uri></mesh></geometry>
+      </visual>
+      <collision name="body">
+        <pose>0 0 0.838 0 0 0</pose>
+        <geometry><box><size>0.808 0.449 1.676</size></box></geometry>
+      </collision>
+    </link>
+  </model>
+</sdf>

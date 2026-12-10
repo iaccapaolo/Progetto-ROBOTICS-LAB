@@ -1,0 +1,249 @@
+\chapter{Missione senza mappa con pi\`u muri (fasi 6.3--6.4)}
+\label{ch:piu-muri}
+
+Nell'arena il blocco si riconosce confrontando la mappa dei costi con la mappa
+salvata (sezione~\ref{sec:bloccato}). In un ambiente mai mappato non c'\`e
+nulla con cui confrontare: come in Basiri et al., il muro va riconosciuto
+durante il moto, dai sensori. Questo capitolo descrive come la missione trova,
+avvicina e rimuove uno o pi\`u muri senza marcatore in un ambiente mai visto
+(mondi \texttt{office}, \texttt{office\_test} e \texttt{warehouse}).
+
+\section{Il muro visto da lontano}
+\label{sec:lontano}
+
+Durante la navigazione il braccio \`e nella \emph{posa di trasporto}:
+telecamera rivolta in avanti e $20^\circ$ verso il basso, sull'asse della
+base. Il punto di presa \`e 0{,}40~m avanti ad \texttt{arm\_base\_link}: a
+0{,}25~m il centro del polso cadeva quasi sull'asse della spalla (singolarit\`a
+di spalla) e la CLIK divergeva tornando dal deposito; con 0{,}40~m il valore
+singolare minimo del Jacobiano \`e 0{,}15 (simulazione cinematica in PyKDL).
+Dal deposito il braccio passa per la posa di osservazione, perch\'e la retta
+diretta richiederebbe pi\`u di $\pi$~rad/s ai giunti.
+
+Da qui la telecamera vede il muro di lato, senza la sommit\`a. Il rilevatore
+del capitolo~\ref{ch:senza-marker}, prima di cercare la sommit\`a, controlla
+ogni oggetto intero. Un oggetto \`e un muro visto da lontano se:
+\begin{itemize}
+  \item poggia sul pavimento (scende fino al taglio a 0{,}20~m);
+  \item il suo punto pi\`u alto \`e alla quota del muro, $0{,}355 \pm 0{,}04$~m;
+  \item il suo ingombro orizzontale non supera quello del muro
+        ($0{,}44 \times 0{,}14$~m, con margine) e ha abbastanza punti;
+  \item almeno met\`a dei suoi punti \`e rossa.
+\end{itemize}
+Posizione e imbardata di ogni muro trovato (centro e asse principale
+dell'ingombro) escono su \topic{/wall\_detector/far} in
+\texttt{arm\_base\_link}. La portata della telecamera \`e 10~m, come quella
+del lidar.
+
+\paragraph{Colore.} Forma e quota da sole non distinguono il muro da rimuovere
+da un oggetto fisso delle stesse dimensioni; i muri rimovibili sono rossi,
+quelli dell'edificio no. Il nodo riceve anche l'immagine a colori, prende
+quella con lo stesso istante dell'immagine di profondit\`a (o la pi\`u
+vicina entro 0{,}15~s) e segna ogni punto come rosso dal suo pixel, in HSV:
+\begin{equation}
+  M = \max(r,g,b),\quad m = \min(r,g,b),\qquad
+  \text{rosso} \iff M = r,\ \ M \ge 0{,}15,\ \ M - m \ge 0{,}5\,M,\ \
+  \bigl|60^\circ\,(g - b)/(M - m)\bigr| \le 25^\circ .
+\end{equation}
+Tinta e saturazione non cambiano con l'ombra, quindi una faccia in ombra resta
+rossa; il bianco della piastra e il grigio non passano. Il valore viaggia
+nell'intensit\`a del punto (\texttt{pcl::PointXYZI}, 1 se rosso), che la
+\texttt{VoxelGrid} media nelle celle: la media su un oggetto \`e la sua
+frazione di punti rossi (\texttt{min\_red\_fraction} 0{,}5). Il controllo
+dall'alto, per la presa, resta solo geometrico: da sopra la telecamera vede
+soprattutto la piastra bianca, e il muro \`e gi\`a stato confermato rosso da
+lontano.
+
+\textbf{Limite.} Con il muro visto solo in parte, per esempio di spigolo o
+durante una rotazione, l'asse principale dell'ingombro pu\`o essere sbagliato:
+l'imbardata del muro si prende allora dalla scansione.
+
+\section{Segmenti della scansione}
+\label{sec:spigolo}
+
+A ogni scansione \texttt{laser\_align\_node} divide i punti in tratti,
+separati da raggi senza eco o da salti di pi\`u di 10~cm tra punti consecutivi
+(segmentazione a distanza di salto, come \texttt{laser\_segmentation}).
+
+\paragraph{Spigoli.} Visto di lato il muro d\`a un solo tratto a L: la faccia
+lunga e l'estremit\`a di 0{,}10~m. Una retta sull'intera L ha la normale
+sbagliata e una lunghezza diversa da 0{,}40~m. Ogni tratto viene quindi
+diviso negli spigoli come nella fase di divisione del metodo
+\emph{split-and-merge}: con $a$ e $b$ gli estremi del tratto, la distanza di
+un punto $p_i$ dalla corda \`e
+\begin{equation}
+  d_i = \frac{\bigl|(b - a) \times (p_i - a)\bigr|}{\lVert b - a \rVert},
+\end{equation}
+e se la massima supera \texttt{corner\_distance} (3~cm) il tratto si divide in
+quel punto, che appartiene a entrambe le parti, e le due parti si dividono
+allo stesso modo. Ogni faccia viene stimata con i minimi quadrati totali
+(sezione~\ref{sec:mat-allineamento}); le facce lunghe $0{,}40 \pm 0{,}05$~m
+escono su \topic{/wall\_segments}, con centro e normale in
+\texttt{base\_footprint}.
+
+Nell'allineamento il tratto attorno al muro atteso viene diviso allo stesso
+modo e il muro \`e la faccia pi\`u lunga. Il controllo di sicurezza usa la
+distanza dalla faccia, non dalla sua retta: con $n$ la normale, $c$ il centro
+della faccia nel frame della base e $L$ = 0{,}40~m,
+\begin{equation}
+  d = \sqrt{(n \cdot c)^2 + \max\bigl(|n \times c| - L/2,\ 0\bigr)^2},
+\end{equation}
+perch\'e vista di lato la base pu\`o essere vicina al prolungamento della
+faccia ma lontana dal muro.
+
+\section{Riconoscimento del blocco}
+
+\file{blocked\_passage.py} ricorda in \texttt{map} i muri visti dalla
+telecamera: uno visto entro 0{,}5~m da uno gi\`a ricordato \`e lo stesso muro
+e ne aggiorna la posa. Durante la navigazione, a ogni ciclo, porta in
+\texttt{map} i segmenti della scansione e li confronta con i muri ricordati
+entro 8~m dalla base: un segmento entro 0{,}5~m da uno di essi \`e il muro, il
+passaggio \`e bloccato e la navigazione viene annullata. Il lidar da solo
+scambierebbe per il muro qualsiasi tratto di 40~cm; la telecamera da sola
+vede anche oggetti fuori dal percorso.
+
+Se prima Nav2 avvia una manovra di recupero, basta un muro visto dalla
+telecamera negli ultimi 10~s (\texttt{wall\_timeout}); posizione e normale si
+prendono da un segmento della scansione entro 0{,}5~m, se c'\`e, perch\'e
+l'imbardata della telecamera pu\`o essere sbagliata.
+
+\paragraph{Trasformazioni.} \texttt{slam\_toolbox} pubblica
+\texttt{map}~$\to$~\texttt{odom} con un ritardo, quindi la trasformazione
+all'istante della misura richiederebbe di estrapolare nel futuro. Si usa
+\fn{lookup\_transform\_full} con \texttt{odom} come frame fisso:
+\texttt{odom}~$\to$~base all'istante della misura,
+\texttt{map}~$\to$~\texttt{odom} all'ultimo disponibile. Le trasformazioni si
+fanno nel ciclo di \fn{navigate}, non nelle callback, che condividono il
+thread del ricevitore di TF.
+
+\section{La missione}
+
+Rispetto alla missione con la mappa salvata (sezione~\ref{sec:coordinatore}):
+\begin{enumerate}
+  \item \textbf{giro iniziale}: braccio nella posa di trasporto e un giro
+        della base sul posto (\texttt{initial\_scan}). Il lidar vede solo il
+        semipiano anteriore: senza il giro, alla prima curva il percorso
+        sembrava bloccato da muri appena visti e Nav2 tornava indietro;
+  \item \textbf{punto davanti al muro}: oltre 2~m dal muro
+        (\texttt{align\_range}, come in Basiri et al.) Nav2 porta la base su
+        un punto lungo la normale del muro. Ruotando sul posto la base occupa
+        un cerchio di 0{,}65~m di raggio: il punto \`e a 1{,}5~m dal muro se
+        nella mappa non ci sono celle occupate entro 0{,}70~m
+        (\texttt{turn\_radius}), altrimenti pi\`u vicino, a passi di 5~cm, fino
+        a 1{,}0~m. Si usa \topic{/map} e non la mappa dei costi, che la
+        manovra di recupero pu\`o aver appena svuotato;
+  \item \textbf{rotazione verso il muro} (\texttt{Spin} di Nav2) e
+        allineamento, con la posizione del muro nel campo
+        \texttt{wall\_hint} della richiesta;
+  \item \textbf{lato del deposito} (sezione~\ref{sec:deposito}) e sequenza di
+        presa;
+  \item \textbf{memoria}: prima del rilascio il coordinatore legge da TF dove
+        sta posando il muro, e i muri visti entro 0{,}5~m da l\`i vengono
+        ignorati, altrimenti la base tornerebbe a rimuovere il muro appena
+        spostato. Gli altri muri vengono dimenticati e rivisti dalla posa di
+        trasporto: da vicino, mentre il braccio lavora, parti dell'edificio
+        possono sembrare un muro;
+  \item svuotamento delle mappe dei costi e nuova navigazione verso il goal,
+        fino a \texttt{max\_walls} (5) muri.
+\end{enumerate}
+
+\textbf{Limiti.} Ogni muro rosso riconosciuto entro 8~m \`e un blocco, anche
+se non \`e sul percorso: i mondi sono disegnati di conseguenza. Con la mappa
+salvata (\texttt{obstacle\_check: map}) \`e previsto un solo ostacolo nuovo
+alla volta.
+
+\section{Pinza con pi\`u muri}
+
+Un \texttt{DetachableJoint} di Gazebo collega due link precisi, a qualsiasi
+distanza. Il robot ha quindi un giunto per ogni muro del mondo, generato dal
+launch che legge i nomi \texttt{wall\_N} dal file del mondo, e
+\file{scripts/magnet\_gripper.py} fa la parte del magnete: alla richiesta di
+aggancio sceglie il muro pi\`u vicino al punto di presa, entro 3~cm in
+orizzontale, e aggancia solo quello; se non ce n'\`e nessuno rifiuta. Usa le
+pose reali dei muri da Gazebo solo per questo: i muri li trovano i sensori. Gli
+altri nodi vedono una sola pinza, con gli stessi topic
+(\topic{/arm/gripper/attach}, \topic{detach}, \topic{state}).
+
+\section{Lato del deposito}
+\label{sec:deposito}
+
+Il muro tolto viene posato accanto alla base, nei punti simmetrici
+$(-0{,}10,\ \pm 0{,}65)$ di \texttt{arm\_base\_link}, ruotato di
+$\pm 90^\circ$. Con la base allineata, prima della presa, il coordinatore
+legge \topic{/map} (dello SLAM o salvata) e per ciascun lato calcola:
+\begin{itemize}
+  \item la distanza tra il rettangolo del muro posato ($0{,}10 \times
+        0{,}40$~m) e la cella occupata pi\`u vicina (valore $\ge 65$), e
+        quella dai muri gi\`a posati, che con la mappa salvata non compaiono;
+  \item il numero di celle sconosciute entro il margine.
+\end{itemize}
+Un lato \`e valido se la distanza \`e almeno \texttt{deposit\_margin}
+(0{,}15~m). Tra i lati validi si sceglie in ordine: prima uno senza celle
+sconosciute vicine, poi quello con pi\`u spazio, fino a
+\texttt{deposit\_room} (1~m), oltre il quale vale il lato preferito
+\texttt{deposit\_side} (sinistra). Se nessun lato \`e valido la missione si
+ferma invece di posare il muro su un ostacolo. Il lato passa al passo
+\texttt{place} nel campo \texttt{side} di \texttt{GraspStep}: a destra
+\texttt{aruco\_grasp\_node} usa il punto e l'imbardata simmetrici. Il punto di
+deposito \`e scritto in \file{kdl\_param.yaml} e in \file{mission.yaml}, e i
+due valori devono coincidere.
+
+\section{Simulazione pi\`u leggera}
+\label{sec:passo-fisica}
+
+Con il passo della fisica di 1~ms e la telecamera a $640 \times 480$ e 15~Hz
+la simulazione andava a 0{,}4 volte il tempo reale. Ora:
+\begin{itemize}
+  \item telecamera a $320 \times 240$ e 10~Hz; il rilevatore legge ogni pixel
+        invece di uno ogni due, quindi la nuvola ha gli stessi punti;
+  \item passo della fisica di 3~ms in tutti i mondi. Con 2~ms la simulazione
+        andava a 0{,}75--1{,}0 volte il tempo reale nei mondi semplici, ma a
+        circa 0{,}5 nel deposito con la missione e le interfacce grafiche.
+\end{itemize}
+Il plugin \texttt{ign\_ros2\_control} chiama il \texttt{controller\_manager}
+al massimo una volta per passo, quando dall'ultimo aggiornamento \`e passato
+almeno il periodo dei controller. Con \texttt{update\_rate} di 500~Hz (2~ms)
+e passi di 3~ms la condizione vale a ogni passo: i controller girano a 333~Hz,
+e il plugin lo segnala all'avvio (``Desired controller update period \dots\ is
+faster than the gazebo simulation period''). I messaggi dei giunti arrivano a
+333~Hz, quindi \texttt{trajectory\_len} = 333 con moti di 1~s: il passo della
+traiettoria resta l'intervallo tra due messaggi. Il moto pi\`u impegnativo \`e
+il trasporto del muro al deposito (1~kg, rotazione di $90^\circ$): nell'arena
+l'errore finale era 1{,}5--1{,}8~mm con 1~ms e 3{,}5~mm con 2~ms, e il moto
+successivo tornava a 0{,}2~mm.
+
+\section{Il mondo del deposito}
+
+\file{worlds/warehouse.sdf} \`e un deposito di $14 \times 11{,}8$~m con muri
+alti 2{,}5~m e tre stanze collegate solo da passaggi chiusi da muri rossi:
+ricevimento merci (partenza, con carrello elevatore, transpallet e bancali),
+magazzino (diviso da una fila di scaffalature per pallet con un solo varco) e
+ufficio (goal in $(10{,}3,\ 0)$). Gli arredi sono modelli di Gazebo Fuel
+(OpenRobotics, CC-BY~4.0 e CC0), adattati:
+\begin{itemize}
+  \item \emph{una sola scatola di collisione per modello, statico}: anche in
+        un modello statico ogni forma di collisione costa alla fisica a ogni
+        passo. Con le scatole originali il mondo aveva 349 forme (13 in
+        \texttt{office}) e andava a 0{,}3--0{,}46 volte il tempo reale; con
+        una scatola per modello il solo Gazebo \`e veloce come in
+        \texttt{office};
+  \item \emph{texture ridotte} da 4096 a 1024 pixel e ombre spente: lidar e
+        telecamera vedono la mesh, cio\`e il rendering, non la collisione;
+  \item \emph{rosso e arancione resi gialli} nelle scaffalature e nel carrello
+        elevatore: i muri rimovibili restano gli unici oggetti rossi;
+  \item \emph{una scatola su ogni ripiano basso e un bancale con una cassa in
+        ogni campata}: il lidar vede un solo piano a 0{,}22~m, e gli scaffali
+        sembrerebbero vuoti; la base potrebbe passare sotto le travi delle
+        scaffalature (la prima a 1{,}5~m).
+\end{itemize}
+Le distanze nei punti della missione sono state controllate sulla vista
+dall'alto delle collisioni, con la base allineata lungo la normale del muro:
+lo spazio accanto ai depositi coincide entro 1--7~cm con quello misurato dal
+coordinatore. \texttt{wall\_2} \`e ruotato in modo che la base allineata si
+giri verso una cassa sulla sinistra, che copre il deposito di circa 13~cm:
+quel muro va posato a destra.
+
+\textbf{Limite.} Nella posa di trasporto il punto di presa sporge di 15~cm
+dall'ingombro usato da Nav2, a pi\`u di 0{,}7~m da terra. Nei mondi con muri
+di 0{,}5~m \`e sopra gli ostacoli; nel deposito, con muri e scaffali alti, lo
+sbalzo non \`e protetto dalle mappe dei costi.

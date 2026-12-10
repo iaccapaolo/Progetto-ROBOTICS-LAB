@@ -52,14 +52,13 @@ ignote attraversabili. Limite: goal entro 12~m.
 \file{worlds/office.sdf} ha gli stessi sistemi dell'arena. La stanza A
 (partenza) e la stanza C (goal in $(7, 0)$) non comunicano: in mezzo c'\`e un
 ripostiglio chiuso, e si passa dalla porta A, da un corridoio a nord con un
-pilastro e dalla porta C, larghe 1{,}4~m. Il muro rimovibile chiude la porta C,
-ruotato di $20^\circ$ (imbardata $\pi/2 + 0{,}35$). Senza il muro, la base
-pianifica dritto verso est nell'ignoto, vede la parete del ripostiglio,
-ripianifica verso nord e arriva nella stanza C in circa 14~s. All'avvio pu\`o
-ruotare sul posto: \`e un recupero di Nav2 (pulizia dei costmap, rotazione)
-con la mappa ancora quasi vuota, da gestire nella missione in ambiente
-sconosciuto, perch\'e \file{blocked\_passage.py} prende il primo recupero per
-un passaggio bloccato.
+pilastro e dalla porta C, larghe 1{,}4~m. Due muri senza marcatore chiudono la
+porta A e la porta C, ruotati di $\pm 15$--$20^\circ$. Senza i muri
+(\texttt{remove\_wall:=true}), la base pianifica dritto verso est nell'ignoto,
+vede la parete del ripostiglio, ripianifica verso nord e arriva nella stanza C
+in circa 14~s. \file{office\_test.sdf} \`e lo stesso mondo con un blocco grigio
+fisso della forma del muro, per provare il riconoscimento dal colore
+(sezione~\ref{sec:lontano}).
 
 \section{Velocit\`a massima}
 
@@ -89,8 +88,11 @@ correzioni:
   \item accelerazione angolare 2~rad/s$^2$ (1 per Clearpath; il nostro
         controller delle ruote non ha limiti di accelerazione), lineare
         1~m/s$^2$;
-  \item lookahead 0{,}6--1{,}2~m (1{,}2~s): la curvatura si calcola su un
-        punto prima della porta, non oltre la curva;
+  \item punto inseguito a 0{,}6--0{,}9~m e 0{,}6~s: la curvatura si calcola
+        su un punto prima della porta, non oltre lo spigolo. Con 1{,}2~m, subito
+        dopo una porta il punto finiva oltre lo spigolo, la base tagliava la
+        curva o ruotava sul posto vicino al muro e il controllo delle
+        collisioni la fermava;
   \item rallentamento entro 1~m dagli ostacoli, con
         \texttt{inflation\_cost\_scaling\_factor} uguale a quello del costmap
         \emph{locale}, da cui il controllore ricostruisce la distanza;

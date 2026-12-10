@@ -109,6 +109,7 @@ def generate_launch_description():
         executable='wall_detector_node',
         parameters=[{'use_sim_time': True}],
         remappings=[('depth_image', '/arm/camera/depth_image'),
+                    ('color_image', '/arm/camera/image'),
                     ('camera_info', '/arm/camera/camera_info')],
         output='screen',
     )
