@@ -1,0 +1,1510 @@
+% Workflow del codice del progetto Robotics Lab 2026
+% Compilazione: latexmk -pdf main.tex   (oppure pdflatex main.tex due volte)
+
+\documentclass[11pt,a4paper]{report}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[italian]{babel}
+\usepackage{lmodern}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{float}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,shapes.geometric,fit,calc}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{codebg}{gray}{0.95}
+\lstset{
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{codebg},
+  frame=single,
+  rulecolor=\color{gray},
+  breaklines=true,
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false
+}
+
+\newcommand{\file}[1]{\texttt{#1}}
+\newcommand{\topic}[1]{\texttt{#1}}
+\newcommand{\fn}[1]{\texttt{#1}}
+% Long names of files, topics and functions: allow a line break after each underscore
+\DeclareRobustCommand{\_}{\textunderscore\allowbreak}
+\setlength{\emergencystretch}{3em}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+
+% Stili comuni degli schemi
+\tikzset{
+  box/.style={draw, rounded corners, minimum height=0.8cm, align=center, font=\small, inner sep=4pt},
+  launch/.style={box, fill=green!8},
+  node/.style={box, fill=blue!8},
+  gz/.style={box, fill=orange!12},
+  fun/.style={box, fill=yellow!12},
+  dec/.style={draw, diamond, aspect=2.4, align=center, font=\scriptsize, inner sep=1pt, fill=gray!8},
+  arr/.style={-{Latex}, thick},
+  darr/.style={-{Latex}, thick, dashed},
+  lbl/.style={font=\scriptsize, align=center}
+}
+
+\title{\textbf{Wall-Clearing Mobile Manipulator}\\[0.5em]
+\large Workflow del codice: file, funzioni, dati\\
+Robotics Lab 2026 --- Prof.\ Mario Selvaggio}
+\author{Paolo Iaccarino}
+\date{Stato: fasi 0--5 completate, fase 6 in corso}
+
+\begin{document}
+\maketitle
+\tableofcontents
+
+%======================================================================
+\chapter{Vista d'insieme}
+
+Questo documento segue il codice nell'ordine in cui viene eseguito: i launch
+che avviano tutto, il nodo di controllo del braccio dal costruttore al ciclo a
+500~Hz, le classi KDL che il nodo usa, il nodo di presa, i nodi della
+navigazione della base e, per la fase 5, le action e il coordinatore della
+missione. Per ogni funzione indica cosa fa, che
+cosa riceve, che cosa restituisce e chi la chiama. I modelli matematici sono
+nel capitolo ``Modelli matematici'' della documentazione tecnica.
+
+\section{Pacchetti e file}
+
+\begin{center}
+\begin{tabularx}{\textwidth}{lX}
+\toprule
+File & Ruolo \\
+\midrule
+\multicolumn{2}{l}{\textbf{\texttt{husky\_ur\_description}}: il robot e il mondo} \\
+\file{urdf/husky\_ur.urdf.xacro} & robot completo: base Clearpath, UR5e, sensori, pinza \\
+\file{urdf/arm.ros2\_control.xacro} & interfacce dei giunti del braccio (comando in coppia) e posa di spawn \\
+\file{urdf/sensors.urdf.xacro} & lidar, telecamera RGB-D, sistema \texttt{Sensors} \\
+\file{urdf/gripper.urdf.xacro} & piastra della pinza, punto di presa, \texttt{DetachableJoint} \\
+\file{config/controllers.yaml} & controller di \texttt{ros2\_control}: broadcaster, base, braccio \\
+\file{config/localization.yaml} & EKF di \texttt{robot\_localization}: ruote e giroscopio (fase 6.1) \\
+\file{worlds/arena.sdf} & arena con due stanze e la porta chiusa dal muro \\
+\file{worlds/wall.sdf} & mondo con il muro davanti al robot (solo braccio) \\
+\file{models/wall/} & il muro con il marker (texture del modello \texttt{arucotag} del corso) \\
+\file{launch/gazebo.launch.py} & Gazebo, spawn, bridge, controller, avvio della simulazione \\
+\midrule
+\multicolumn{2}{l}{\textbf{\texttt{husky\_ur\_control}}: il controllo del braccio} \\
+\file{launch/husky\_ur\_kdl.launch.py} & include il launch del robot e avvia il nodo \\
+\file{config/kdl\_param.yaml} & parametri del nodo \\
+\file{src/ros2\_kdl\_node.cpp} & nodo di controllo (classe \texttt{Iiwa\_pub\_sub}) \\
+\file{src/aruco\_grasp\_node.cpp} & nodo di presa dalla posa del marker (classe \texttt{ArucoGraspNode}) \\
+\file{src/wall\_detector\_node.cpp} & posa del muro dalla profondit\`a con PCL (classe \texttt{WallDetectorNode}, fase 6.3) \\
+\file{include/kdl\_robot.h}, \file{src/kdl\_robot.cpp} & \texttt{KDLRobot}: modello cinematico e dinamico \\
+\file{include/kdl\_control.h}, \file{src/kdl\_control.cpp} & \texttt{KDLController}: dinamica inversa \\
+\file{include/kdl\_planner.h}, \file{src/kdl\_planner.cpp} & \texttt{KDLPlanner}: leggi orarie e traiettorie \\
+\file{include/utils.h} & conversioni KDL/Eigen, errori, pseudoinversa \\
+\midrule
+\multicolumn{2}{l}{\textbf{\texttt{husky\_ur\_interfaces}}: le action della missione (fase 5)} \\
+\file{action/MoveArm.action} & posa del punto di presa; feedback ed errore finale \\
+\file{action/AlignBase.action} & distanza della base dal muro; errori \\
+\file{action/GraspStep.action} & un passo della sequenza di presa \\
+\midrule
+\multicolumn{2}{l}{\textbf{\texttt{husky\_ur\_navigation}}: mappa e navigazione della base} \\
+\file{launch/husky\_slam.launch.py} & SLAM dell'arena, senza il muro \\
+\file{launch/husky\_navigation.launch.py} & Nav2 con mappa salvata e AMCL, o con SLAM (\texttt{use\_slam}); ponte, RViz \\
+\file{launch/mission.launch.py} & missione completa: simulazione, navigazione, allineamento, coordinatore \\
+\file{config/slam.yaml}, \file{navigation.yaml} & parametri del corso adattati all'Husky \\
+\file{maps/arena.pgm}, \file{arena.yaml} & mappa dell'arena \\
+\file{scripts/cmd\_vel\_relay.py} & ponte \topic{/cmd\_vel} $\to$ \topic{/platform/cmd\_vel\_unstamped} \\
+\file{scripts/blocked\_passage.py} & goal con rilevamento del passaggio bloccato (classe \texttt{BlockedPassageNavigator}) \\
+\file{src/laser\_align\_node.cpp} & allineamento con il lidar (classe \texttt{LaserAlignNode}) \\
+\file{scripts/mission\_coordinator.py} & coordinatore della missione (classe \texttt{MissionCoordinator}) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\section{Processi e topic}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+  \node[gz, minimum width=3.2cm] (gz) at (0,0) {Gazebo\\\texttt{ign\_ros2\_control}\\\texttt{DetachableJoint}};
+  \node[node, minimum width=3.0cm] (cm) at (5.0,0) {\texttt{controller\_manager}\\(dentro Gazebo)};
+  \node[node, minimum width=2.8cm] (kdl) at (10.4,0) {\texttt{ros2\_kdl\_node}};
+  \node[node, minimum width=2.8cm] (rsp) at (10.4,2.2) {\texttt{robot\_state\_}\\\texttt{publisher}};
+  \node[node, minimum width=2.6cm] (br) at (0,-2.8) {\texttt{ros\_gz\_bridge}};
+  \node[node, minimum width=2.6cm] (aruco) at (5.0,-2.8) {\texttt{aruco\_ros}\\\texttt{single}};
+  \node[node, minimum width=2.8cm] (grasp) at (10.4,-2.8) {\texttt{aruco\_grasp\_}\\\texttt{node}};
+  \node[box, minimum width=2.8cm] (user) at (10.4,-5.0) {terminale\\(o coordinatore)};
+  \draw[arr, <->] (gz) -- node[lbl, above]{interfacce} (cm);
+  \draw[arr] (cm.20) -- node[lbl, above]{\topic{/platform/joint\_states}} (kdl.160);
+  \draw[arr] (kdl.200) -- node[lbl, below, pos=0.45]{\topic{/arm\_effort\_controller/commands}} (cm.340);
+  \draw[arr] (rsp) -- node[lbl, right]{\texttt{robot\_}\\\texttt{description}, TF} (kdl);
+  \draw[arr, <->] (gz) -- node[lbl, left]{topic\\Gazebo} (br);
+  \draw[arr] (br) -- node[lbl, above]{immagine,\\\texttt{camera\_info}} (aruco);
+  \draw[arr] (aruco) -- node[lbl, above]{\topic{/aruco\_single/}\\\topic{pose}} (grasp);
+  \draw[arr] (grasp) -- node[lbl, right]{\topic{/arm/move\_arm} (action)} (kdl);
+  \draw[arr] (user) -- node[lbl, right]{\topic{/arm/grasp\_step} (action)} (grasp);
+  \draw[arr] (grasp.south west) |- node[lbl, below, pos=0.75]{\topic{/arm/gripper/attach}, \topic{detach}} ($(br.south)+(0,-1.0)$) -- (br.south);
+  \draw[arr] (br.north) |- node[lbl, above, pos=0.75]{\topic{/arm/gripper/state}} (9.7,-1.65) -- (9.7,-0.42);
+\end{tikzpicture}
+\caption{Processi principali e topic del braccio. Clock, sensori della base e
+base sono omessi. Lo stato della pinza arriva anche ad
+\texttt{aruco\_grasp\_node}; TF \`e letto anche da \texttt{aruco\_ros} e dal
+nodo di presa.}
+\end{figure}
+
+%======================================================================
+\chapter{L'avvio: i file di launch}
+
+\section{Albero dei launch}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+  \node[launch, minimum width=4.6cm] (k) at (0,0) {\file{husky\_ur\_kdl.launch.py}};
+  \node[node] (a) at (-5.4,-1.7) {\texttt{aruco\_ros single}\\parametri nel launch};
+  \node[fun] (p) at (-1.4,-1.7) {\fn{payload\_from\_sdf}\\(legge \file{model.sdf})};
+  \node[launch, minimum width=3.4cm] (g) at (3.6,-1.7) {\file{gazebo.launch.py}};
+  \node[node] (gn) at (-5.4,-3.4) {\texttt{aruco\_grasp\_node}\\sezione del YAML};
+  \node[node] (n) at (-1.4,-3.4) {\texttt{ros2\_kdl\_node}\\YAML + argomenti + carico};
+  \node[box, minimum width=3.6cm, align=left, font=\scriptsize] (gl) at (3.6,-3.9) {%
+    \texttt{robot\_state\_publisher}\\
+    Gazebo (\texttt{gz\_sim.launch.py}), in pausa\\
+    \texttt{create} (spawn del robot)\\
+    bridge del clock e dei sensori/pinza\\
+    a spawn finito: 3 \fn{spawner},\\
+    \quad timer 4~s: \texttt{ign topic} detach\\
+    \quad timer 5~s: \texttt{ign service} play};
+  \draw[arr] (k) -- (p); \draw[arr] (k) -- (g); \draw[arr] (k) -- (a);
+  \draw[arr] (k.west) -| ($(a.west)+(-0.4,0)$) |- (gn.west);
+  \draw[arr] (p) -- node[lbl, right]{parametri\\\texttt{payload\_*}} (n);
+  \draw[arr] (g) -- (gl);
+\end{tikzpicture}
+\caption{Cosa avvia \texttt{ros2 launch husky\_ur\_control husky\_ur\_kdl.launch.py}.}
+\end{figure}
+
+\section{Funzioni dei launch}
+
+{\small
+\begin{longtable}{L{4.6cm}L{10.6cm}}
+\toprule
+Funzione & Descrizione \\
+\midrule
+\endhead
+\fn{payload\_from\_sdf} &
+\textbf{File:} \file{husky\_ur\_kdl.launch.py}.
+\textbf{Ingressi:} percorso dello SDF del muro (\file{models/wall/model.sdf}), nome del modello
+(\texttt{model\_name}, \texttt{'wall'}).
+\textbf{Uscita:} dizionario \texttt{\{payload\_mass, payload\_com,
+payload\_inertia\}}.
+\textbf{Cosa fa:} apre lo SDF con \texttt{xml.etree.ElementTree}, trova il
+\texttt{<model>} per nome, legge \texttt{<mass>} e \texttt{ixx}, \texttt{iyy},
+\texttt{izz} dall'\texttt{<inertial>}, calcola la quota della cima della
+piastra (\texttt{pose} $z$ + spessore/2) meno quella del baricentro.
+\textbf{Chiamata da:} \fn{generate\_launch\_description} dello stesso file; il
+dizionario va in coda a \texttt{parameters} del nodo, quindi prevale sul YAML. \\
+\midrule
+\fn{generate\_launch\_}\newline\fn{description} (controllo) &
+\textbf{Uscita:} \texttt{LaunchDescription} con gli argomenti
+\texttt{cmd\_interface} (solo \texttt{effort}), \texttt{traj\_type},
+\texttt{s\_type}, \texttt{params\_file}, il launch del robot incluso e il nodo.
+\textbf{Chiamata da:} \texttt{ros2 launch}. \\
+\midrule
+\fn{spawner(controller)} &
+\textbf{File:} \file{gazebo.launch.py}.
+\textbf{Ingresso:} nome del controller.
+\textbf{Uscita:} un \texttt{Node} di \texttt{controller\_manager/spawner} con
+\texttt{--switch-timeout 20} e \texttt{--service-call-timeout 30}, necessari
+perch\'e la simulazione \`e in pausa.
+\textbf{Chiamata da:} l'evento \texttt{OnProcessExit} dello spawn, tre volte
+(\texttt{joint\_state\_broadcaster}, \texttt{platform\_velocity\_controller},
+\texttt{arm\_effort\_controller}). \\
+\midrule
+\fn{generate\_launch\_}\newline\fn{description} (robot) &
+\textbf{Uscita:} la \texttt{LaunchDescription} del robot: variabile
+\texttt{IGN\_GAZEBO\_RESOURCE\_PATH}, \texttt{robot\_state\_publisher} (con
+\texttt{robot\_description} da \texttt{xacro}), Gazebo con \texttt{gz\_args},
+spawn, bridge, gestore dell'evento di fine spawn.
+\textbf{Argomenti:} \texttt{world} (\texttt{arena} o \texttt{wall}) e
+\texttt{gz\_args}, default \texttt{-v 1 <share>/worlds/<world>.sdf}; il nome
+del mondo entra anche nel servizio \texttt{/world/<world>/control}. Aggiunge
+\file{share/husky\_ur\_description/models} al percorso delle risorse. \\
+\bottomrule
+\end{longtable}
+}
+
+\section{Sequenza temporale all'avvio}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1.15cm, y=0.62cm, font=\scriptsize]
+  % assi
+  \draw[arr] (0,0) -- (13.4,0) node[right]{$t$};
+  \foreach \x/\l in {0/0, 1/spawn, 5/{+4 s}, 6/{+5 s}, 8/{+2 s}, 12/{+4 s}}
+    \draw (\x,0.15) -- (\x,-0.15) node[below]{\l};
+  % righe
+  \node[anchor=east] at (-0.1,5) {Gazebo};
+  \node[anchor=east] at (-0.1,4) {controller};
+  \node[anchor=east] at (-0.1,3) {pinza};
+  \node[anchor=east] at (-0.1,2) {nodo KDL};
+  \node[anchor=east] at (-0.1,1) {braccio};
+  \fill[gray!25] (0,4.7) rectangle (6,5.3); \node at (3,5) {in pausa};
+  \fill[green!20] (6,4.7) rectangle (13.2,5.3); \node at (9.6,5) {simulazione attiva};
+  \fill[yellow!25] (1,3.7) rectangle (6,4.3); \node at (3.5,4) {caricati, attesa del primo passo};
+  \fill[green!20] (6,3.7) rectangle (13.2,4.3); \node at (9.6,4) {attivi, 500 Hz};
+  \fill[orange!25] (1,2.7) rectangle (5,3.3); \node at (3,3) {agganciata (auto)};
+  \fill[gray!10] (5,2.7) rectangle (13.2,3.3); \node at (9,3) {\texttt{detached}};
+  \fill[yellow!25] (0,1.7) rectangle (6,2.3); \node at (3,2) {costruttore: attende \topic{joint\_states}};
+  \fill[blue!12] (6,1.7) rectangle (13.2,2.3); \node at (9.6,2) {un passo per messaggio};
+  \fill[blue!12] (6,0.7) rectangle (8,1.3); \node at (7,1) {\texttt{start\_delay}};
+  \fill[green!20] (8,0.7) rectangle (12,1.3); \node at (10,1) {primo moto};
+  \fill[gray!10] (12,0.7) rectangle (13.2,1.3); \node at (12.6,1) {goal};
+\end{tikzpicture}
+\caption{Avvio della simulazione (tempi del launch in tempo reale; dopo il
+play, tempo simulato).}
+\end{figure}
+
+\begin{enumerate}[nosep]
+  \item Gazebo parte in pausa; \texttt{create} fa comparire il robot. Il
+        \texttt{DetachableJoint} aggancia subito il muro.
+  \item A spawn finito partono gli spawner: caricano e configurano i
+        controller, ma per attivarli aspettano un passo di simulazione.
+  \item Intanto il nodo KDL ha letto \texttt{robot\_description}, costruito il
+        modello e aspetta il primo messaggio dei giunti.
+  \item Dopo 4~s il launch pubblica \texttt{detach} con \texttt{ign topic}: il
+        muro \`e libero prima che la simulazione giri.
+  \item Dopo 5~s \texttt{ign service} toglie la pausa. Al primo passo i
+        controller si attivano, il broadcaster pubblica e il nodo risponde con
+        le coppie che reggono il braccio.
+  \item Il nodo tiene la posa per \texttt{start\_delay} (2~s); con
+        \texttt{initial\_motion: true} esegue il primo moto (4~s), con
+        \texttt{false} (default del progetto) tiene la posa iniziale. Poi
+        accetta goal su \topic{/arm/goal\_pose}.
+\end{enumerate}
+
+%======================================================================
+\chapter{Il nodo \texttt{ros2\_kdl\_node}}
+
+Il nodo \`e la classe \texttt{Iiwa\_pub\_sub} (nome del corso), derivata da
+\texttt{rclcpp::Node}. \fn{main} la crea e la passa a \fn{rclcpp::spin}: tutto
+il lavoro \`e nel costruttore e nelle tre callback dei subscriber, eseguite una
+alla volta dall'executor (non ci sono thread concorrenti).
+
+\section{Il costruttore}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=0.35cm, every node/.style={font=\small}]
+  \node[fun, minimum width=8.5cm] (s1) {1. dichiara e legge i parametri (YAML, launch)};
+  \node[fun, minimum width=8.5cm, below=of s1] (s2) {2. chiede \texttt{robot\_description} a \texttt{robot\_state\_publisher}};
+  \node[fun, minimum width=8.5cm, below=of s2] (s3) {3. \fn{kdl\_parser::treeFromString} $\to$ \texttt{KDL::Tree}\\
+    \fn{KDLRobot(tree, base\_link, tip\_link)}, \fn{setJntLimits}, dimensiona i vettori};
+  \node[fun, minimum width=8.5cm, below=of s3] (s4) {4. subscriber \topic{/platform/joint\_states}; \fn{spin\_some} finch\'e arriva il primo messaggio};
+  \node[fun, minimum width=8.5cm, below=of s4] (s5) {5. \fn{update}, \fn{addEE(identit\`a)}: posa iniziale \texttt{init\_cart\_pose\_};\\
+    \texttt{R\_init\_}, asse e angolo nulli; \fn{KDLController(*robot\_)}};
+  \node[fun, minimum width=8.5cm, below=of s5] (s6) {6. subscriber \topic{/arm/goal\_pose} e \topic{/arm/gripper/state}};
+  \node[fun, minimum width=8.5cm, below=of s6] (s7) {7. \fn{KDLPlanner(T, t\_c, p\_iniziale, end\_position)}: primo moto;\\
+    se \texttt{initial\_motion} \`e falso, \texttt{t\_} = \texttt{traj\_duration\_} (moto gi\`a finito)};
+  \node[fun, minimum width=8.5cm, below=of s7] (s8) {8. publisher \topic{/arm\_effort\_controller/commands};\\
+    \texttt{joint\_positions\_cmd\_} = misura; prima coppia con \fn{idCntr}};
+  \foreach \a/\b in {s1/s2,s2/s3,s3/s4,s4/s5,s5/s6,s6/s7,s7/s8} \draw[arr] (\a) -- (\b);
+\end{tikzpicture}
+\caption{Passi del costruttore (ramo \texttt{effort}).}
+\end{figure}
+
+Il passo 4 \`e l'unico punto in cui il costruttore esegue delle callback
+(\fn{spin\_some}); in quel momento \texttt{cmdPublisher\_} non esiste ancora,
+quindi la callback dei giunti salva la misura ma non calcola coppie. I
+subscriber del passo 6 vengono creati dopo, e le loro callback girano solo con
+\fn{spin}, a costruttore finito.
+
+\section{Le callback}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=0.9cm and 1.3cm]
+  \node[box] (js) {\topic{/platform/joint\_states}\\500 Hz};
+  \node[fun, right=of js] (jsc) {\fn{joint\_state\_subscriber}};
+  \node[fun, right=of jsc] (cmd) {\fn{cmd\_publisher}};
+  \node[box, right=0.8cm of cmd] (out) {\topic{/arm\_effort\_}\\\topic{controller/commands}};
+  \node[box, below=1.1cm of js] (gp) {\topic{/arm/goal\_pose}};
+  \node[fun, right=of gp] (gpc) {\fn{goal\_subscriber}};
+  \node[box, below=0.8cm of gp] (gs) {\topic{/arm/gripper/state}};
+  \node[fun, right=of gs] (gsc) {\fn{gripper\_subscriber}};
+  \node[node, right=1.8cm of gpc, minimum width=3.2cm] (pl) {\texttt{planner\_}, \texttt{t\_}\\\texttt{R\_init\_}, \texttt{rot\_axis\_},\\\texttt{rot\_angle\_}};
+  \node[node, right=1.8cm of gsc, minimum width=3.2cm] (rb) {\texttt{robot\_}\\(inerzia della punta)};
+  \draw[arr] (js) -- (jsc); \draw[arr] (jsc) -- node[lbl, above=2pt]{se pronto} (cmd); \draw[arr] (cmd) -- (out);
+  \draw[arr] (gp) -- (gpc); \draw[arr] (gs) -- (gsc);
+  \draw[arr] (gpc) -- node[lbl, above]{scrive} (pl);
+  \draw[arr] (gsc) -- node[lbl, above=2pt]{\fn{setPayload}} (rb);
+  \draw[darr] (pl) -- node[lbl, left]{legge} (cmd);
+  \draw[darr] (rb.north east) to[out=40,in=-60] node[lbl, right]{legge} (cmd.south east);
+\end{tikzpicture}
+\caption{Le tre callback e i dati che condividono. Le frecce tratteggiate
+sono letture dello stato scritto dalle altre callback.}
+\end{figure}
+
+\section{Un passo di controllo: \fn{cmd\_publisher}}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=0.45cm and 0.6cm]
+  \node[fun, minimum width=6cm] (a) {\texttt{iteration\_++}, $\Delta t = T/\texttt{trajectory\_len}$\\\fn{robot\_->update(q, dq)}};
+  \node[dec, below=of a] (d1) {$\texttt{iteration\_}\,\Delta t \le$\\\texttt{start\_delay}?};
+  \node[fun, right=1.0cm of d1, minimum width=3.4cm] (h1) {\fn{idCntr} sul riferimento\\iniziale, pubblica, esce};
+  \node[fun, below=of d1, minimum width=6cm] (b) {\texttt{t\_ += }$\Delta t$};
+  \node[dec, below=of b] (d2) {\texttt{t\_} $<$ \texttt{traj\_duration\_}?};
+  \node[fun, right=1.0cm of d2, minimum width=3.4cm] (h2) {$\dot q_d = \ddot q_d = 0$\\\fn{idCntr} su $q_d$, pubblica};
+  \node[fun, below=of d2, minimum width=6cm] (c1) {$p_d, \dot p_d$: \fn{linear\_traj\_*(t\_)}\\$s, \dot s$: \fn{trapezoidal\_vel} / \fn{cubic\_polynomial}};
+  \node[fun, below=of c1, minimum width=6cm] (c2) {$R_d = R_i\,\mathrm{Rot}(r, s\theta)$, $\omega_d = \dot s\theta R_i r$};
+  \node[fun, below=of c2, minimum width=6cm] (c3) {$e_p$: \fn{computeLinearError}, $e_o$: \fn{computeOrientationError}};
+  \node[fun, below=of c3, minimum width=6cm] (c4) {$\dot q_d$ = \fn{pseudoinverse}(J)$\,[\dot p_d + K_p e_p;\ \omega_d + K_o e_o]$};
+  \node[fun, below=of c4, minimum width=6cm] (c5) {$\ddot q_d = \Delta\dot q_d/\Delta t$, $q_d \mathrel{+}= \dot q_d\Delta t$};
+  \node[fun, below=of c5, minimum width=6cm] (c6) {$\tau$ = \fn{idCntr}$(q_d, \dot q_d, \ddot q_d, K_{p,j}, K_{d,j})$, pubblica};
+  \draw[arr] (a) -- (d1);
+  \draw[arr] (d1) -- node[lbl, above]{s\`i} (h1);
+  \draw[arr] (d1) -- node[lbl, right]{no} (b);
+  \draw[arr] (b) -- (d2);
+  \draw[arr] (d2) -- node[lbl, above]{no} (h2);
+  \draw[arr] (d2) -- node[lbl, right]{s\`i} (c1);
+  \foreach \x/\y in {c1/c2,c2/c3,c3/c4,c4/c5,c5/c6} \draw[arr] (\x) -- (\y);
+\end{tikzpicture}
+\caption{Flusso di \fn{cmd\_publisher} nel ramo \texttt{effort}.}
+\end{figure}
+
+\section{Funzioni del nodo}
+
+{\small
+\begin{longtable}{L{4.6cm}L{10.6cm}}
+\toprule
+Funzione & Descrizione \\
+\midrule
+\endhead
+\fn{Iiwa\_pub\_sub()} &
+Costruttore (vedi schema). \textbf{Ingressi:} i parametri.
+\textbf{Effetti:} crea \texttt{robot\_}, \texttt{controller\_},
+\texttt{planner\_}, i subscriber e il publisher, pubblica la prima coppia. \\
+\midrule
+\fn{joint\_state\_subscriber} &
+\textbf{Ingresso:} \texttt{sensor\_msgs/JointState}.
+\textbf{Cosa fa:} per ogni nome di \texttt{joint\_names} cerca l'indice nel
+messaggio (che contiene anche le ruote, in ordine qualsiasi) e copia posizione
+e velocit\`a in \texttt{joint\_positions\_}, \texttt{joint\_velocities\_}; se un
+giunto manca esce. Imposta \texttt{joint\_state\_available\_} e, se il
+publisher esiste, chiama \fn{cmd\_publisher}.
+\textbf{Chiamata da:} l'executor, a ogni messaggio (500~Hz). \\
+\midrule
+\fn{cmd\_publisher} &
+\textbf{Ingressi:} stato della classe (misure, planner, riferimenti).
+\textbf{Uscita:} un messaggio \texttt{Float64MultiArray} con 6 coppie.
+\textbf{Cosa fa:} un passo di controllo (vedi schema). Al primo passo di
+un moto azzera le statistiche dell'errore e scrive \texttt{Motion started}; a
+ogni passo somma le norme di $e_p$ ed $e_o$ e ne tiene il massimo; al primo
+passo dopo la fine scrive \texttt{Motion completed} con media, massimo e valore
+finale (in mm e mrad). La variabile \texttt{moving\_} distingue i due casi.
+\textbf{Chiamata da:} \fn{joint\_state\_subscriber}. \\
+\midrule
+\fn{goal\_subscriber} &
+\textbf{Ingresso:} \texttt{geometry\_msgs/Pose} in \texttt{arm\_base\_link}.
+\textbf{Cosa fa:} rifiuta il goal (con \texttt{RCLCPP\_WARN}) se
+\texttt{traj\_type} non \`e \texttt{linear}, se \texttt{t\_ < traj\_duration\_}
+o se la norma della posizione supera \texttt{max\_reach}; altrimenti legge la
+posa attuale con \fn{getEEFrame}, converte il quaternione con
+\fn{KDL::Rotation::Quaternion}, calcola \texttt{rot\_angle\_} e
+\texttt{rot\_axis\_} con \fn{GetRotAngle} su $R_i^T R_f$, ricrea
+\texttt{planner\_} e azzera \texttt{t\_}.
+\textbf{Chiamata da:} l'executor. \\
+\midrule
+\fn{gripper\_subscriber} &
+\textbf{Ingresso:} \texttt{std\_msgs/String}.
+\textbf{Cosa fa:} su \texttt{"attached"} costruisce
+\texttt{KDL::RigidBodyInertia(payload\_mass\_, com, RotationalInertia(ixx, iyy,
+izz, 0, 0, 0))} e chiama \fn{robot\_->setPayload}; su \texttt{"detached"}
+chiama \fn{setPayload(RigidBodyInertia::Zero())}. Stampa un messaggio nel log.
+\textbf{Chiamata da:} l'executor, quando Gazebo cambia lo stato del giunto. \\
+\midrule
+\fn{main} &
+\fn{rclcpp::init}, \fn{rclcpp::spin} sul nodo, \fn{rclcpp::shutdown}. \\
+\bottomrule
+\end{longtable}
+}
+
+\section{Stato della classe}
+
+{\small
+\begin{longtable}{L{4.6cm}L{5.0cm}L{5.6cm}}
+\toprule
+Membro & Scritto da & Letto da \\
+\midrule
+\endhead
+\texttt{joint\_positions\_}, \texttt{joint\_velocities\_} & \fn{joint\_state\_subscriber} & \fn{cmd\_publisher} (\fn{update}) \\
+\texttt{joint\_positions\_cmd\_}, \texttt{\_velocities\_cmd\_}, \texttt{\_accelerations\_cmd\_} ($q_d$, $\dot q_d$, $\ddot q_d$) & costruttore, \fn{cmd\_publisher} & \fn{cmd\_publisher} (\fn{idCntr}) \\
+\texttt{planner\_} & costruttore, \fn{goal\_subscriber} & \fn{cmd\_publisher} \\
+\texttt{t\_} & \fn{cmd\_publisher} ($+\Delta t$), \fn{goal\_subscriber} (0) & \fn{cmd\_publisher}, \fn{goal\_subscriber} (moto in corso?) \\
+\texttt{iteration\_} & \fn{cmd\_publisher} & \fn{cmd\_publisher} (\texttt{start\_delay}) \\
+\texttt{R\_init\_}, \texttt{rot\_axis\_}, \texttt{rot\_angle\_} & costruttore, \fn{goal\_subscriber} & \fn{cmd\_publisher} \\
+\texttt{robot\_} (\texttt{KDLRobot}) & costruttore; \fn{update} in \fn{cmd\_publisher}; \fn{setPayload} in \fn{gripper\_subscriber} & tutte \\
+\texttt{controller\_} (\texttt{KDLController}) & costruttore & \fn{cmd\_publisher} \\
+\texttt{init\_cart\_pose\_} & costruttore & costruttore (prima retta, $R_i$ iniziale) \\
+\texttt{moving\_}, \texttt{err\_sum\_}, \texttt{err\_max\_}, \dots & \fn{cmd\_publisher} & \fn{cmd\_publisher} (righe di inizio e fine moto) \\
+\bottomrule
+\end{longtable}
+}
+
+\section{Parametri}
+
+{\small
+\begin{longtable}{L{3.3cm}L{2.7cm}L{3.0cm}L{6.2cm}}
+\toprule
+Parametro & Default & Valore & Uso \\
+\midrule
+\endhead
+\texttt{cmd\_interface} & \texttt{position} & \texttt{effort} (launch) & ramo del nodo e topic dei comandi \\
+\texttt{traj\_type} & \texttt{linear} & launch & retta o cerchio; goal solo con \texttt{linear} \\
+\texttt{s\_type} & \texttt{trapezoidal} & launch & legge oraria di posizione e orientamento \\
+\texttt{traj\_duration} & 1{,}5 & 2{,}0 & durata $T$ di ogni moto [s] (4{,}0 fino alla fase 4) \\
+\texttt{acc\_duration} & 0{,}5 & 0{,}5 & $t_c$ del profilo trapezoidale [s] (1{,}0 fino alla fase 4) \\
+\texttt{trajectory\_len} & 150 & 1000 & passi per moto: $\Delta t = T/1000 = 2$~ms, da cambiare con $T$ \\
+\texttt{total\_time} & 1{,}5 & --- & del corso, non usato \\
+\texttt{Kp} & 5{,}0 & 10{,}0 & guadagno dell'errore di posizione nella CLIK [1/s] \\
+\texttt{Ko} & 10{,}0 & 10{,}0 & guadagno dell'errore di orientamento [1/s] \\
+\texttt{end\_position\_x/y/z} & 0 & (0{,}55; 0; 0{,}40) & punto finale del primo moto, posa di osservazione [m] \\
+\texttt{initial\_motion} & \texttt{true} & \texttt{false} & primo moto all'avvio; \texttt{false}: posa iniziale fino al primo goal \\
+\texttt{base\_link},\newline\texttt{tip\_link} & \texttt{arm\_base\_link},\newline\texttt{arm\_tool0} & \texttt{arm\_base\_link},\newline\texttt{arm\_grasp\_point} & estremi della catena KDL \\
+\texttt{joint\_names} & vuoto & 6 giunti & ordine della catena e del controller \\
+\texttt{Kp\_joint}, \texttt{Kd\_joint} & 100, 20 & 100, 20 & guadagni di \fn{idCntr} \\
+\texttt{start\_delay} & 2{,}0 & 2{,}0 & attesa prima del primo moto [s] \\
+\texttt{max\_reach} & 0{,}80 & 0{,}80 & distanza massima dei goal da \texttt{arm\_base\_link} [m] \\
+\texttt{payload\_mass} & 0 & 1{,}0 (launch) & massa del muro [kg] \\
+\texttt{payload\_com} & (0, 0, 0) & (0; 0; 0{,}18) (launch) & baricentro nel frame del punto di presa [m] \\
+\texttt{payload\_inertia} & (0, 0, 0) & launch & momenti principali attorno al baricentro [kg\,m$^2$] \\
+\bottomrule
+\end{longtable}
+}
+
+\section{Topic del nodo}
+
+\begin{center}
+\begin{tabular}{llll}
+\toprule
+Topic & Tipo & Verso & Callback / uso \\
+\midrule
+\topic{/platform/joint\_states} & \texttt{JointState} & sub & \fn{joint\_state\_subscriber} \\
+\topic{/arm/goal\_pose} & \texttt{Pose} & sub & \fn{goal\_subscriber} \\
+\topic{/arm/gripper/state} & \texttt{String} & sub & \fn{gripper\_subscriber} \\
+\topic{/arm\_effort\_controller/commands} & \texttt{Float64MultiArray} & pub & \fn{cmd\_publisher} \\
+\texttt{robot\_description} & parametro & client & costruttore \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+%======================================================================
+\chapter{Le classi KDL}
+
+\section{Chi chiama cosa in un passo di controllo}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=0.4cm and 0.9cm]
+  \node[fun, minimum width=3cm] (cmd) {\fn{cmd\_publisher}};
+  \node[node, right=1.4cm of cmd, minimum width=3.4cm] (up) {\fn{KDLRobot::update}};
+  \node[box, right=0.9cm of up, align=left, font=\scriptsize] (sol) {%
+    \texttt{JntToMass} $\to M$\\
+    \texttt{JntToCoriolis} $\to C\dot q$\\
+    \texttt{JntToGravity} $\to g$\\
+    \texttt{JntToCart} $\to$ posa, twist\\
+    \texttt{JntToJac} $\to J$\\
+    \texttt{changeRefPoint}};
+  \node[node, below=1.2cm of up, minimum width=3.4cm] (pl) {\fn{KDLPlanner}\\\fn{linear\_traj\_*},\\\fn{trapezoidal\_vel}};
+  \node[node, below=0.5cm of pl, minimum width=3.4cm] (ut) {\file{utils.h}\\errori, \fn{pseudoinverse}};
+  \node[node, below=0.5cm of ut, minimum width=3.4cm] (id) {\fn{KDLController::idCntr}};
+  \node[box, right=0.9cm of id, align=left, font=\scriptsize] (get) {\fn{getJsim}, \fn{getCoriolis},\\\fn{getGravity}, \fn{getJntValues},\\\fn{getJntVelocities}};
+  \draw[arr] (cmd) -- node[lbl, above]{1} (up);
+  \draw[arr] (up) -- (sol);
+  \draw[arr] (cmd.south) |- node[lbl, above, pos=0.75]{2} (pl.west);
+  \draw[arr] (cmd.south) |- node[lbl, above, pos=0.75]{3} (ut.west);
+  \draw[arr] (cmd.south) |- node[lbl, above, pos=0.75]{4} (id.west);
+  \draw[arr] (id) -- node[lbl, above]{legge} (get);
+  \draw[darr] (get.north) -- node[lbl, right]{valori calcolati da \fn{update}} (sol.south);
+\end{tikzpicture}
+\caption{Ordine delle chiamate: il modello viene aggiornato con la misura
+(1), il planner d\`a il riferimento (2), le funzioni di \file{utils.h} danno
+errori e pseudoinversa (3), \fn{idCntr} calcola le coppie dai valori gi\`a
+aggiornati (4).}
+\end{figure}
+
+\section{\texttt{KDLRobot}}
+
+Contiene la catena, i solutori KDL e i risultati dell'ultimo \fn{update}. I
+metodi \fn{get*} non calcolano niente: restituiscono quei risultati.
+
+{\small
+\begin{longtable}{L{4.8cm}L{10.4cm}}
+\toprule
+Metodo & Descrizione \\
+\midrule
+\endhead
+\fn{KDLRobot(tree, base\_link, tip\_link)} &
+\textbf{Ingressi:} albero KDL, nomi dei due link. \textbf{Cosa fa:}
+\fn{createChain}, numero di giunti, salva \texttt{tip\_inertia\_}, dimensiona
+Jacobiani e vettori, crea i solutori (dinamica, Jacobiano e sua derivata,
+cinematica di posizione e velocit\`a, Newton--Euler, inversione di velocit\`a).
+\textbf{Chiamato da:} costruttore del nodo. \\
+\midrule
+\fn{createChain(tree, base, tip)} &
+\fn{Tree::getChain} tra i due link; stampa giunti e segmenti, o un errore se un
+link non esiste (la catena resta vuota). \\
+\midrule
+\fn{setJntLimits(q\_min, q\_max)} &
+Salva i limiti e crea il solutore di cinematica inversa di posizione
+(\texttt{ChainIkSolverPos\_NR\_JL}). \textbf{Chiamato da:} costruttore del
+nodo. \\
+\midrule
+\fn{update(q, dq)} &
+\textbf{Ingressi:} posizioni e velocit\`a dei giunti (\texttt{std::vector}).
+\textbf{Cosa fa:} calcola $M$, $C\dot q$, $g$, posa e twist della flangia,
+$J$ e $\dot J$, poi li porta sull'end-effector (\texttt{f\_F\_ee\_}).
+\textbf{Chiamato da:} costruttore e \fn{cmd\_publisher}, a ogni passo. \\
+\midrule
+\fn{addEE(F)} &
+Imposta il frame dell'end-effector rispetto alla punta della catena (qui
+identit\`a) e richiama \fn{update}. \\
+\midrule
+\fn{setPayload(inertia)} &
+\textbf{Ingresso:} \texttt{KDL::RigidBodyInertia} nel frame della punta.
+\textbf{Cosa fa:} imposta l'inerzia dell'ultimo segmento a
+\texttt{tip\_inertia\_ + inertia}; i solutori la usano dal successivo
+\fn{update}. \textbf{Chiamato da:} \fn{gripper\_subscriber}. \\
+\midrule
+\fn{getEEFrame}, \fn{getEEJacobian} &
+Posa (\texttt{KDL::Frame}) e Jacobiano (\texttt{KDL::Jacobian}, frame base)
+dell'end-effector. \textbf{Chiamati da:} \fn{cmd\_publisher},
+\fn{goal\_subscriber}, costruttore. \\
+\midrule
+\fn{getJsim}, \fn{getCoriolis}, \fn{getGravity} &
+$M$ (matrice $6\times6$), $C\dot q$ e $g$ (vettori). \textbf{Chiamati da:}
+\fn{idCntr}. \\
+\midrule
+\fn{getJntValues}, \fn{getJntVelocities} &
+$q$ e $\dot q$ dell'ultimo \fn{update}. \textbf{Chiamati da:} \fn{idCntr}. \\
+\midrule
+\fn{getInverseKinematics}\newline\fn{(F, q)} &
+Cinematica inversa di posizione con Newton--Raphson e limiti dei giunti; il
+nodo la chiama solo una volta nel costruttore, per stampare il risultato. \\
+\midrule
+\fn{getNrJnts} & Numero di giunti mobili della catena (6). \\
+\bottomrule
+\end{longtable}
+}
+
+\section{\texttt{KDLController}}
+
+{\small
+\begin{longtable}{L{4.8cm}L{10.4cm}}
+\toprule
+Metodo & Descrizione \\
+\midrule
+\endhead
+\fn{KDLController(robot)} &
+Salva un puntatore al \texttt{KDLRobot}: legge sempre il modello aggiornato. \\
+\midrule
+\fn{idCntr(qd, dqd, ddqd, Kp, Kd)} &
+\textbf{Ingressi:} riferimenti di giunto (\texttt{KDL::JntArray}) e guadagni.
+\textbf{Uscita:} \texttt{Eigen::VectorXd} delle coppie
+$\tau = M(\ddot q_d + K_d\dot e + K_p e) + C\dot q + g$.
+\textbf{Chiamato da:} costruttore e \fn{cmd\_publisher}. \\
+\midrule
+\fn{idCntr(Frame, Twist,}\newline\fn{Twist, \dots)} &
+Versione cartesiana del corso, vuota e mai chiamata (causa dei warning di
+compilazione). \\
+\bottomrule
+\end{longtable}
+}
+
+\section{\texttt{KDLPlanner}}
+
+{\small
+\begin{longtable}{L{4.8cm}L{10.4cm}}
+\toprule
+Metodo & Descrizione \\
+\midrule
+\endhead
+\fn{KDLPlanner(T, t\_c, p\_i, p\_f)} &
+Planner della retta: salva durata, tempo di accelerazione, estremi.
+\textbf{Chiamato da:} costruttore del nodo, \fn{goal\_subscriber}. \\
+\midrule
+\fn{KDLPlanner(T, p\_i, r, t\_c)} &
+Planner del cerchio di raggio $r$ (\texttt{traj\_type:=circular}, non provato). \\
+\midrule
+\fn{trapezoidal\_vel}\newline\fn{(t, t\_c, s, sd, sdd)} &
+\textbf{Ingressi:} tempo, tempo di accelerazione. \textbf{Uscite} (per
+riferimento): $s$, $\dot s$, $\ddot s$ del profilo trapezoidale.
+\textbf{Chiamato da:} \fn{linear\_traj\_trapezoidal},
+\fn{circular\_traj\_trapezoidal} e, per l'orientamento, \fn{cmd\_publisher}. \\
+\midrule
+\fn{cubic\_polynomial}\newline\fn{(t, s, sd, sdd)} &
+Come sopra, profilo cubico $s = 3(t/T)^2 - 2(t/T)^3$. \\
+\midrule
+\fn{compute\_linear\_trajectory}\newline\fn{(s, sd, sdd)} &
+\textbf{Uscita:} \texttt{trajectory\_point} con $p_i + s\Delta p$,
+$\dot s\Delta p$, $\ddot s\Delta p$. \\
+\midrule
+\fn{linear\_traj\_trapezoidal(t)},\newline\fn{linear\_traj\_cubic(t)} &
+Legge oraria + retta: \textbf{uscita} \texttt{trajectory\_point} (\texttt{pos},
+\texttt{vel}, \texttt{acc}). \textbf{Chiamati da:} costruttore e
+\fn{cmd\_publisher}. \\
+\midrule
+\fn{circular\_traj\_*(t)} & Come sopra, per il cerchio. \\
+\bottomrule
+\end{longtable}
+}
+
+\section{Funzioni di \file{utils.h} usate}
+
+{\small
+\begin{longtable}{L{4.8cm}L{10.4cm}}
+\toprule
+Funzione & Descrizione \\
+\midrule
+\endhead
+\fn{toEigen}, \fn{toKDL}, \fn{toStdVector} &
+Conversioni tra tipi KDL (\texttt{Vector}, \texttt{Rotation}), Eigen e
+\texttt{std::vector}. \\
+\midrule
+\fn{computeLinearError}\newline\fn{(p\_d, p\_e)} & $e_p = p_d - p_e$. \\
+\midrule
+\fn{computeOrientationError}\newline\fn{(R\_d, R\_e)} &
+$e_o = \tfrac12\sum_i r_{e,i}\times r_{d,i}$, nel frame base. \\
+\midrule
+\fn{pseudoinverse(J, tol)} &
+Pseudoinversa con SVD, azzera i valori singolari sotto
+\texttt{tol} $= 10^{-4}$. \\
+\midrule
+\fn{skew(v)} & Matrice antisimmetrica $S(v)$, usata dall'errore di orientamento. \\
+\bottomrule
+\end{longtable}
+}
+
+%======================================================================
+\chapter{Il nodo \texttt{aruco\_grasp\_node}}
+
+Il nodo (classe \texttt{ArucoGraspNode}) collega la visione al controllo:
+tiene l'ultima posa del marker pubblicata da \texttt{aruco\_ros} e, sui comandi
+di \topic{/arm/vision\_command}, manda goal a \texttt{ros2\_kdl\_node} e
+richieste alla pinza. Questo capitolo descrive il nodo della fase 3; nella
+fase 5 il topic dei comandi \`e diventato l'action \topic{/arm/grasp\_step} e i
+goal partono sull'action \topic{/arm/move\_arm}: \fn{command\_subscriber}
+\`e diventata \fn{run\_step} e \fn{publish\_goal} \`e diventata
+\fn{send\_move} (sezione~\ref{sec:wf-graspstep}). Controlli e sequenza sono
+gli stessi. Nella fase 6.0 \fn{marker\_yaw}, \fn{angle\_diff} e \fn{gripper\_pose}
+sono stati sostituiti dai frame di presa e dai confronti tra rotazioni, e
+l'ingresso \`e diventato il topic generico \texttt{wall\_pose}. Per i controlli legge da TF la posa misurata della
+pinza. Non ha un ciclo proprio: lavora solo nelle callback.
+
+\section{Le callback e lo stato}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+  \node[box, minimum width=3.2cm] (mp) at (0,0) {\topic{/aruco\_single/pose}};
+  \node[fun, minimum width=3.4cm] (ms) at (4.6,0) {\fn{marker\_subscriber}};
+  \node[node, minimum width=3.4cm] (lm) at (9.6,0) {\texttt{last\_marker\_} (con timbro)};
+  \node[box, minimum width=3.2cm] (st) at (0,-1.7) {\topic{/arm/gripper/state}};
+  \node[fun, minimum width=3.4cm] (gs) at (4.6,-1.7) {\fn{gripper\_subscriber}};
+  \node[node, minimum width=3.4cm] (at) at (9.6,-1.7) {\texttt{attached\_}, \texttt{releasing\_}};
+  \node[box, minimum width=3.2cm] (cmd) at (0,-3.4) {\topic{/arm/vision\_command}};
+  \node[fun, minimum width=3.4cm] (cs) at (4.6,-3.4) {\fn{command\_subscriber}};
+  \node[node, minimum width=3.4cm] (tg) at (9.6,-3.4) {\texttt{target\_}, \texttt{last\_goal\_}};
+  \node[box] (out) at (4.6,-5.1) {\topic{/arm/goal\_pose}, \topic{/arm/gripper/attach}, \topic{detach}};
+  \draw[arr] (mp) -- (ms); \draw[arr] (ms) -- node[lbl, above]{scrive} (lm);
+  \draw[arr] (st) -- (gs); \draw[arr] (gs) -- node[lbl, above]{scrive} (at);
+  \draw[arr] (cmd) -- (cs); \draw[arr] (cs) -- node[lbl, above]{scrive} (tg);
+  \draw[arr] (cs) -- node[lbl, right]{pubblica} (out);
+  \draw[darr] (lm.south west) -- node[lbl, above, sloped, pos=0.3]{legge} (cs.north east);
+  \draw[darr] (at.south west) -- node[lbl, below, sloped, pos=0.4]{legge} (cs.north east);
+\end{tikzpicture}
+\caption{Callback e stato di \texttt{aruco\_grasp\_node}. Dopo un
+\texttt{release}, anche \fn{gripper\_subscriber} pubblica: il goal di risalita,
+quando arriva \texttt{detached}.}
+\end{figure}
+
+\section{La sequenza dei comandi}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=0.45cm and 0.35cm,
+  cmdbox/.style={box, fill=yellow!12, minimum width=1.9cm, font=\scriptsize},
+  ck/.style={font=\scriptsize, align=center, text width=2.2cm}]
+  \node[cmdbox] (a) {\texttt{approach}};
+  \node[cmdbox, right=of a] (g) {\texttt{grasp}};
+  \node[cmdbox, right=of g] (t) {\texttt{attach}};
+  \node[cmdbox, right=of t] (l) {\texttt{lift}};
+  \node[cmdbox, right=of l] (p) {\texttt{place}};
+  \node[cmdbox, right=of p] (w) {\texttt{lower}};
+  \node[cmdbox, right=of w] (r) {\texttt{release}};
+  \foreach \x/\y in {a/g,g/t,t/l,l/p,p/w,w/r} \draw[arr] (\x) -- (\y);
+  \node[ck, below=0.3cm of a] {marker\\recente};
+  \node[ck, below=0.3cm of g] {arrivato,\\marker recente,\\muro fermo};
+  \node[ck, below=0.3cm of t] {arrivato,\\$\Delta xy$, $\Delta z$,\\$\Delta\psi$};
+  \node[ck, below=0.3cm of l] {\texttt{attached}};
+  \node[ck, below=0.3cm of p] {\texttt{attached}};
+  \node[ck, below=0.3cm of w] {\texttt{attached}};
+  \node[ck, below=0.3cm of r] {\texttt{attached},\\arrivato};
+  \draw[arr] (g.north) to[out=110,in=70] node[lbl, above]{muro spostato: nuovo avvicinamento} (a.north);
+\end{tikzpicture}
+\caption{Comandi e controlli. Sotto ogni comando, le condizioni senza le
+quali viene rifiutato con un avviso.}
+\end{figure}
+
+\section{Funzioni}
+
+{\small
+\begin{longtable}{L{4.6cm}L{10.6cm}}
+\toprule
+Funzione & Descrizione \\
+\midrule
+\endhead
+\fn{ArucoGraspNode()} &
+Costruttore: dichiara e legge i parametri, crea \texttt{tf2\_ros::Buffer} (con
+il clock del nodo) e \texttt{TransformListener}, i tre subscriber e i tre
+publisher. \\
+\midrule
+\fn{marker\_subscriber} &
+\textbf{Ingresso:} \texttt{PoseStamped} di \topic{/aruco\_single/pose}.
+\textbf{Cosa fa:} se il frame \`e \texttt{reference\_frame} salva il messaggio
+in \texttt{last\_marker\_}, altrimenti avvisa una volta e lo ignora.
+\textbf{Chiamata da:} l'executor, a ogni immagine con il marker. \\
+\midrule
+\fn{gripper\_subscriber} &
+\textbf{Ingresso:} \texttt{String} di \topic{/arm/gripper/state}.
+\textbf{Cosa fa:} aggiorna \texttt{attached\_}; se arriva \texttt{detached}
+dopo un \texttt{release}, manda il goal di risalita. \\
+\midrule
+\fn{command\_subscriber} &
+\textbf{Ingresso:} \texttt{String} di \topic{/arm/vision\_command}.
+\textbf{Cosa fa:} esegue il comando dopo i controlli della figura; per
+\texttt{approach} e per un muro spostato chiama \fn{set\_target}; per i moti
+chiama \fn{publish\_goal}; per \texttt{attach} e \texttt{release} pubblica
+sulla pinza. Un comando sconosciuto produce un avviso. \\
+\midrule
+\fn{publish\_goal(x, y, z, yaw)} &
+\textbf{Uscita:} un \texttt{Pose} su \topic{/arm/goal\_pose} con orientamento
+$R_z(\psi)R_y(\pi)$ convertito con \fn{GetQuaternion}; salva la posizione in
+\texttt{last\_goal\_}. \\
+\midrule
+\fn{set\_target(pose)} &
+Salva la posa del marker in \texttt{target\_} e la sua imbardata in
+\texttt{target\_yaw\_}. \\
+\midrule
+\fn{marker\_fresh()} &
+\textbf{Uscita:} vero se un marker \`e stato visto e il suo timbro ha meno di
+\texttt{max\_marker\_age} rispetto all'ora del nodo (tempo simulato). \\
+\midrule
+\fn{gripper\_pose(x, y, z, yaw)} &
+\textbf{Uscite} (per riferimento): posizione e imbardata misurate di
+\texttt{gripper\_frame} in \texttt{reference\_frame}, da
+\fn{lookupTransform} con \texttt{TimePointZero}; l'imbardata dalla seconda
+colonna della rotazione. Restituisce falso, con un avviso, se TF non ha la
+trasformazione. \\
+\midrule
+\fn{arrived()} &
+\textbf{Uscita:} vero se la pinza misurata \`e entro \texttt{arrive\_tol}
+dall'ultimo goal. \\
+\midrule
+\fn{marker\_yaw(pose)} &
+Imbardata del marker, $\mathrm{atan2}(R_{21}, R_{11})$. \\
+\midrule
+\fn{angle\_diff(a, b)} &
+$a - b$ riportato in $(-\pi, \pi]$. \\
+\bottomrule
+\end{longtable}
+}
+
+\section{Parametri}
+
+{\small
+\begin{longtable}{L{3.6cm}L{2.0cm}L{9.6cm}}
+\toprule
+Parametro & Valore & Uso \\
+\midrule
+\endhead
+\texttt{approach\_height} & 0{,}30 & avvicinamento sopra il marker [m] \\
+\texttt{grasp\_depth} & 0{,}001 & goal di presa sotto il marker [m] \\
+\texttt{lift\_height} & 0{,}35 & sollevamento e trasporto, sopra la quota del marker [m] \\
+\texttt{drop\_height} & 0{,}008 & appoggio, sopra la quota iniziale del marker [m] \\
+\texttt{retreat\_height} & 0{,}25 & risalita dopo lo sgancio [m] \\
+\texttt{place\_position} & (0{,}35; 0{,}55) & punto di deposito in \texttt{arm\_base\_link} [m] \\
+\texttt{place\_yaw} & 1{,}5708 & imbardata del muro nel deposito [rad] \\
+\texttt{arrive\_tol} & 0{,}005 & braccio arrivato al goal [m] \\
+\texttt{xy\_tol}, \texttt{z\_tol} & 0{,}01, 0{,}005 & pinza sulla piastra [m] \\
+\texttt{yaw\_tol} & 0{,}05 & pinza allineata, muro non ruotato [rad] \\
+\texttt{move\_tol} & 0{,}01 & muro non spostato [m] \\
+\texttt{max\_marker\_age} & 0{,}5 & et\`a massima della stima [s] \\
+\texttt{reference\_frame}, \texttt{gripper\_frame} & default & \texttt{arm\_base\_link}, \texttt{arm\_grasp\_point} \\
+\bottomrule
+\end{longtable}
+}
+
+\section{Il rilevatore senza marker (fase 6.3)}
+
+\texttt{WallDetectorNode} ha due callback: \fn{info\_callback} salva il
+modello della telecamera da \topic{camera\_info}; \fn{depth\_callback}, a ogni
+immagine di profondit\`a (coda di un messaggio), esegue la catena
+\fn{projectPixelTo3dRay} $\to$ \fn{transformPointCloud} $\to$ \texttt{VoxelGrid}
+$\to$ \texttt{PassThrough} $\to$ \texttt{EuclideanClusterExtraction} $\to$ per
+ogni oggetto \texttt{SACSegmentation} e \texttt{MomentOfInertiaEstimation}
+$\to$ controllo delle misure, e pubblica la posa su \topic{wall\_detector/pose}
+e la sommit\`a su \topic{wall\_detector/top}. \fn{lookup\_pose} legge da TF la
+posa della telecamera e del pavimento come \texttt{Eigen::Isometry3d}. Il
+nodo di presa legge la posa da qui con \texttt{wall\_detection:=depth}.
+
+%======================================================================
+\chapter{La navigazione della base}
+
+Il pacchetto \texttt{husky\_ur\_navigation} segue \texttt{ros2\_fra2mo} del
+corso. I launch si avviano a parte, con la simulazione gi\`a in corso
+nell'arena. I nodi di Nav2 non sono nostri: qui si descrivono i launch, il
+ponte dei comandi e i due nodi del passaggio bloccato e dell'allineamento.
+
+\section{I launch}
+
+{\small
+\begin{longtable}{L{4.6cm}L{10.6cm}}
+\toprule
+Launch & Cosa avvia \\
+\midrule
+\endhead
+\file{husky\_slam.launch.py} &
+\textbf{Argomenti:} \texttt{slam\_params\_file} (default
+\file{config/slam.yaml}), \texttt{use\_sim\_time}, \texttt{world}
+(\texttt{arena}).
+\textbf{Azioni:} \texttt{ign service .../remove} che toglie il modello
+\texttt{wall}; \texttt{sync\_slam\_toolbox\_node} (nome \texttt{slam}); RViz con
+\file{rviz/slam\_view.rviz}.
+\textbf{Pubblica:} \topic{/map}, TF \texttt{map}~$\to$~\texttt{odom}. \\
+\midrule
+\file{husky\_navigation.launch.py} &
+\textbf{Argomenti:} \texttt{map} (\file{maps/arena.yaml}),
+\texttt{params\_file} (\file{config/navigation.yaml}), \texttt{use\_sim\_time}.
+\textbf{Azioni:} include \file{bringup\_launch.py} di \texttt{nav2\_bringup}
+(\texttt{map\_server}, AMCL, planner, controller, behavior, BT navigator,
+velocity smoother, waypoint follower, in un container); il nodo
+\texttt{cmd\_vel\_relay.py}; RViz con \file{rviz/navigation.rviz}. \\
+\bottomrule
+\end{longtable}
+}
+
+\section{Processi e topic}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+  \node[node, minimum width=2.8cm] (bp) at (0,0) {\texttt{blocked\_}\\\texttt{passage.py}};
+  \node[node, minimum width=3.2cm] (bt) at (5.0,0) {\texttt{bt\_navigator}\\planner, controller};
+  \node[node, minimum width=2.6cm] (vs) at (10.2,0) {\texttt{velocity\_}\\\texttt{smoother}};
+  \node[node, minimum width=2.6cm] (rel) at (10.2,-2.4) {\texttt{cmd\_vel\_relay}};
+  \node[node, minimum width=3.0cm] (dd) at (5.0,-2.4) {\texttt{diff\_drive\_}\\\texttt{controller}};
+  \node[node, minimum width=2.8cm] (la) at (0,-2.4) {\texttt{laser\_align\_}\\\texttt{node}};
+  \node[node, minimum width=2.6cm] (amcl) at (5.0,2.2) {AMCL};
+  \node[box, minimum width=2.6cm] (gc) at (0,2.2) {costmap globale};
+  \draw[arr] (bp) -- node[lbl, above]{\topic{navigate\_}\\\topic{to\_pose}} (bt);
+  \draw[darr] (bt) -- node[lbl, below]{feedback} (bp);
+  \draw[arr] (bt) -- node[lbl, above]{\topic{/cmd\_vel\_nav}} (vs);
+  \draw[arr] (vs) -- node[lbl, right]{\topic{/cmd\_vel}} (rel);
+  \draw[arr] (rel) -- node[lbl, above]{\topic{/platform/}\\\topic{cmd\_vel\_unstamped}} (dd);
+  \draw[arr] (la) -- node[lbl, below]{stesso topic} (dd);
+  \draw[arr] (amcl) -- node[lbl, right]{\texttt{map}$\to$\texttt{odom}} (bt);
+  \draw[arr] (gc) -- node[lbl, left]{\fn{getGlobal}\\\fn{Costmap}} (bp);
+\end{tikzpicture}
+\caption{Comandi della base durante la navigazione. Il lidar
+(\topic{/platform/scan}) arriva ad AMCL, ai costmap e a
+\texttt{laser\_align\_node}; l'odometria (\topic{/platform/odom}) al BT
+navigator e al controller.}
+\end{figure}
+
+\section{Navigazione senza mappa (fase 6.2)}
+
+\file{husky\_navigation.launch.py} sceglie il ramo con \texttt{use\_slam}:
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{lX}
+\toprule
+\textbf{Ramo} & \textbf{Azioni} \\
+\midrule
+\texttt{use\_slam:=false} & \file{bringup\_launch.py} di Nav2 (\texttt{map\_server}, AMCL, server di Nav2), condizione \texttt{UnlessCondition} \\
+\texttt{use\_slam:=true} & gruppo con ambito con \file{husky\_slam.launch.py} (\texttt{rviz} falso, \texttt{world}, \texttt{remove\_wall}) e \file{navigation\_launch.py} di Nav2, condizione \texttt{IfCondition} \\
+sempre & \file{cmd\_vel\_relay.py}, RViz (se \texttt{rviz}) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\file{mission.launch.py} include questo launch passando \texttt{use\_slam},
+\texttt{world}, \texttt{remove\_wall}, \texttt{rviz} e il file di Nav2; il
+coordinatore parte solo con \texttt{mission} vero e \texttt{use\_slam} falso
+(\fn{PythonExpression}). L'argomento non si chiama \texttt{slam} per non
+scontrarsi con quello di \file{bringup\_launch.py}.
+
+\section{L'odometria della base: \texttt{ekf\_node} (fase 6.1)}
+
+Non \`e un nodo nostro: \`e \texttt{ekf\_node} di \texttt{robot\_localization},
+avviato da \file{gazebo.launch.py} con \file{config/localization.yaml}.
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{lX}
+\toprule
+\textbf{Cosa} & \textbf{Valore} \\
+\midrule
+Ingressi & \topic{/platform/odom} ($v_x$, $v_y$, $\omega_z$, con le covarianze del controller), \topic{/platform/imu} ($\omega_z$) \\
+Uscite & TF \texttt{odom}~$\to$~\texttt{base\_link}; \topic{/platform/odom/filtered} (rimappato da \texttt{odometry/filtered}), letto da Nav2 \\
+Frequenza & 50~Hz, \texttt{two\_d\_mode}, \texttt{world\_frame: odom} \\
+Chi lo usa & AMCL e \texttt{laser\_align\_node} attraverso TF, Nav2 attraverso il topic \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+L'IMU (\texttt{imu\_link}, 100~Hz) e la verit\`a di Gazebo
+(\topic{/platform/ground\_truth}, sistema \texttt{OdometryPublisher}) arrivano
+in ROS con il bridge dei sensori; la verit\`a serve solo a misurare gli
+errori.
+
+\section{\texttt{cmd\_vel\_relay.py}}
+
+Classe \texttt{CmdVelRelay} (\texttt{rclpy.node.Node}).
+\begin{itemize}[nosep]
+  \item \fn{\_\_init\_\_}: crea il publisher su
+        \topic{/platform/cmd\_vel\_unstamped} e il subscriber su
+        \topic{/cmd\_vel}, coda 10;
+  \item \fn{relay(msg)}: ripubblica il \texttt{Twist} ricevuto, identico;
+  \item \fn{main}: \fn{rclpy.init}, \fn{rclpy.spin} sul nodo,
+        \fn{rclpy.shutdown}.
+\end{itemize}
+
+\section{\texttt{blocked\_passage.py}}
+
+Classe \texttt{BlockedPassageNavigator}, derivata da \texttt{BasicNavigator}
+(\texttt{nav2\_simple\_commander}). Parametri: \texttt{goal\_x},
+\texttt{goal\_y}, \texttt{goal\_yaw} (6, 0, 0), \texttt{map\_tolerance}
+(0{,}15~m), \texttt{min\_cells} (3).
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=0.5cm]
+  \node[fun] (w) {\fn{waitUntilNav2Active}};
+  \node[fun, below=of w] (g) {\fn{goToPose}(goal finale)};
+  \node[dec, below=of g] (r) {recuperi $> 0$?};
+  \node[fun, right=1.6cm of r] (ok) {risultato:\\\texttt{Goal reached}};
+  \node[fun, below=of r] (c) {salva \texttt{current\_pose},\\\fn{cancelTask}: la base si ferma};
+  \node[fun, below=of c] (f) {\fn{find\_obstacle}};
+  \node[dec, below=of f] (o) {ostacolo\\fuori mappa?};
+  \node[fun, right=1.6cm of o] (err) {errore:\\nessun ostacolo};
+  \node[fun, below=of o] (e) {stampa posizione e distanza:\\\texttt{run the laser alignment}};
+  \draw[arr] (w) -- (g); \draw[arr] (g) -- (r);
+  \draw[arr] (r) -- node[lbl, above]{no, finito} (ok);
+  \draw[arr] (r) -- node[lbl, right]{s\`i} (c);
+  \draw[arr] (c) -- (f); \draw[arr] (f) -- (o);
+  \draw[arr] (o) -- node[lbl, above]{no} (err);
+  \draw[arr] (o) -- node[lbl, right]{s\`i} (e);
+\end{tikzpicture}
+\caption{Flusso di \fn{run}.}
+\end{figure}
+
+{\small
+\begin{longtable}{L{4.6cm}L{10.6cm}}
+\toprule
+Funzione & Descrizione \\
+\midrule
+\endhead
+\fn{\_\_init\_\_} &
+Chiama il costruttore di \texttt{BasicNavigator} con il nome del nodo,
+dichiara i parametri, si iscrive a \topic{/map} con QoS
+\texttt{TRANSIENT\_LOCAL} (la mappa \`e pubblicata una volta sola). \\
+\midrule
+\fn{map\_callback(msg)} & Salva la mappa in \texttt{self.map}. \\
+\midrule
+\fn{param(name)} & \textbf{Uscita:} il valore del parametro. \\
+\midrule
+\fn{make\_pose(x, y, yaw)} &
+\textbf{Uscita:} \texttt{PoseStamped} nel frame \texttt{map}, con quaternione
+$(0, 0, \sin\frac\psi2, \cos\frac\psi2)$. Usata per il goal finale. \\
+\midrule
+\fn{free\_in\_map(x, y)} &
+\textbf{Uscita:} \texttt{True} se tutte le celle della mappa entro
+\texttt{map\_tolerance} da $(x, y)$ valgono 0 (libere); \texttt{False} se una
+\`e occupata (100), sconosciuta ($-1$) o fuori dalla mappa.
+\textbf{Chiamata da:} \fn{find\_obstacle}. \\
+\midrule
+\fn{find\_obstacle()} &
+\textbf{Uscita:} baricentro $(x, y)$ nel frame \texttt{map} delle celle letali
+(254) del costmap globale libere nella mappa, o \texttt{None}.
+\textbf{Cosa fa:} aspetta la mappa; fino a 10 volte legge il costmap con
+\fn{getGlobalCostmap}, passa le celle, e se ne trova almeno
+\texttt{min\_cells} restituisce il baricentro; altrimenti aspetta 0{,}5~s
+(il costmap pu\`o essere stato appena cancellato da un recupero). \\
+\midrule
+\fn{run(navigator)} &
+Il flusso della figura. Usa \fn{goToPose}, \fn{isTaskComplete} (che fa
+girare il nodo per 0{,}1~s, eseguendo anche le callback),
+\fn{getFeedback} (\texttt{number\_of\_recoveries}, \texttt{current\_pose}),
+\fn{cancelTask}, \fn{getResult}. Non muove pi\`u la base dopo il blocco:
+l'avvicinamento \`e di \texttt{laser\_align\_node}. \\
+\midrule
+\fn{main} & \fn{rclpy.init}, crea il nodo, \fn{run}, \fn{rclpy.shutdown}. \\
+\bottomrule
+\end{longtable}
+}
+
+\section{\texttt{laser\_align\_node}}
+
+Classe \texttt{LaserAlignNode} (\texttt{rclcpp::Node}). Nessun timer: tutto
+avviene nella callback della scansione, a 10~Hz. Lo stato tra una scansione e
+l'altra \`e il centro del muro (\texttt{wall\_x\_}, \texttt{wall\_y\_},
+\texttt{wall\_found\_}) e la fase del controllo (\texttt{at\_goal\_}).
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=0.4cm]
+  \node[box] (s) {\topic{/platform/scan}};
+  \node[fun, below=of s] (cb) {\fn{scan\_callback}};
+  \node[fun, below=of cb] (tf) {posa del lidar da TF (una volta)};
+  \node[fun, below=of tf] (cl) {seme: punto pi\`u vicino nel cono (prima volta)\\o al centro del muro precedente};
+  \node[fun, below=of cl] (sg) {segmento: salto $>$ 10~cm};
+  \node[fun, below=of sg] (ln) {retta: baricentro, $\varphi$, normale $n$};
+  \node[fun, below=of ln] (er) {goal $g = c - 0{,}75\,n$, errori $e_p$, $e_\psi$};
+  \node[dec, below=of er] (d) {$e_p < 0{,}15$? (isteresi 0{,}30)};
+  \node[fun, left=1.0cm of d] (go) {fase 1: verso $g$,\\$v \propto \cos\alpha$};
+  \node[dec, right=1.0cm of d] (d2) {$|e_\psi| < 0{,}02$?};
+  \node[fun, below=of d2] (rot) {fase 2: rotazione};
+  \node[fun, right=0.6cm of rot] (st) {\fn{stop},\\\fn{rclcpp::shutdown}};
+  \node[box, below=1.2cm of d] (o) {\topic{/platform/cmd\_vel\_unstamped}};
+  \draw[arr] (s) -- (cb); \draw[arr] (cb) -- (tf); \draw[arr] (tf) -- (cl);
+  \draw[arr] (cl) -- (sg); \draw[arr] (sg) -- (ln); \draw[arr] (ln) -- (er); \draw[arr] (er) -- (d);
+  \draw[arr] (d) -- node[lbl, above]{no} (go);
+  \draw[arr] (d) -- node[lbl, above]{s\`i} (d2);
+  \draw[arr] (d2) -- node[lbl, right]{no} (rot);
+  \draw[arr] (d2) -| node[lbl, above, pos=0.25]{s\`i} (st);
+  \draw[arr] (go) |- (o); \draw[arr] (rot) |- (o);
+\end{tikzpicture}
+\caption{Una chiamata di \fn{scan\_callback}.}
+\end{figure}
+
+{\small
+\begin{longtable}{L{4.6cm}L{10.6cm}}
+\toprule
+Funzione & Descrizione \\
+\midrule
+\endhead
+\fn{LaserAlignNode()} &
+Dichiara e legge i parametri (\texttt{target\_distance},
+\texttt{search\_angle}, \texttt{jump\_distance}, \texttt{k\_v}, \texttt{k\_w},
+\texttt{max\_v}, \texttt{max\_w}, \texttt{align\_angle},
+\texttt{tolerance\_distance}, \texttt{tolerance\_angle},
+\texttt{reposition\_distance}, \texttt{track\_distance}, \texttt{min\_points});
+crea buffer e listener di TF, il publisher su
+\topic{/platform/cmd\_vel\_unstamped} e il subscriber su
+\topic{/platform/scan}. \\
+\midrule
+\fn{scan\_callback(msg)} &
+\textbf{Ingresso:} \texttt{LaserScan}.
+\textbf{Cosa fa:} legge una volta da TF la posa del lidar in
+\texttt{base\_footprint}; con la lambda \fn{point(i, x, y)} converte il raggio
+$i$ in un punto nel frame della base (falso se il raggio non ha eco); sceglie
+il seme (se non c'\`e: \fn{stop} e avviso \texttt{Wall not found});
+fa crescere il segmento in un \texttt{std::vector} (sotto \texttt{min\_points}:
+\fn{stop} e avviso); calcola baricentro, somme $S_{xx}$, $S_{yy}$, $S_{xy}$,
+direzione e normale; salva il centro per la scansione successiva; calcola goal
+ed errori, stampa la riga di diagnostica una volta al secondo, aggiorna la
+fase e pubblica $(v, \omega)$; alla fine ferma la base, stampa
+\texttt{Base aligned} e chiama \fn{rclcpp::shutdown}. Dalla fase 5 la
+callback lavora solo con un goal dell'action e lo chiude invece di spegnere
+il nodo (sezione~\ref{sec:wf-alignbase}). \\
+\midrule
+\fn{stop()} & Pubblica un \texttt{Twist} nullo. \\
+\midrule
+\fn{main} & \fn{rclcpp::init}, \fn{rclcpp::spin} sul nodo, \fn{rclcpp::shutdown}, come i nodi di \texttt{ros2\_package}. \\
+\bottomrule
+\end{longtable}
+}
+
+\section{Esempio: dal goal al muro}
+
+\begin{enumerate}[nosep]
+  \item \fn{goToPose}(6, 0) $\to$ azione \topic{navigate\_to\_pose} $\to$
+        \texttt{bt\_navigator} chiede un percorso al planner;
+  \item il controller segue il percorso: \topic{/cmd\_vel\_nav} $\to$
+        smoother $\to$ \topic{/cmd\_vel} $\to$ ponte $\to$ ruote;
+  \item il lidar vede il muro: il costmap globale lo segna, il planner
+        fallisce, il BT cancella il costmap (primo recupero) e il feedback
+        porta \texttt{number\_of\_recoveries} = 1;
+  \item \fn{cancelTask} ferma la base; \fn{find\_obstacle} rilegge il costmap
+        finch\'e il muro ricompare e ne calcola il baricentro;
+  \item \texttt{laser\_align\_node} segue il muro scansione dopo scansione,
+        porta la base sulla normale della faccia a 0{,}75~m, la ruota di fronte
+        e termina;
+  \item goal di osservazione a 40~cm; la presa procede come nell'esempio
+        ``presa dal marker'' dell'ultimo capitolo.
+\end{enumerate}
+Dalla fase 5 questi passi li esegue il coordinatore
+(capitolo~\ref{ch:wf-integrazione}).
+
+%======================================================================
+\chapter{L'integrazione: action e coordinatore}
+\label{ch:wf-integrazione}
+
+Nella fase 5 ogni passo della missione \`e un'action del pacchetto
+\texttt{husky\_ur\_interfaces}, e \file{mission\_coordinator.py} le chiama in
+sequenza. Questo capitolo descrive le funzioni aggiunte ai tre nodi, il
+coordinatore e il launch unico.
+
+\section{Il ciclo di vita di un goal}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=0.4cm]
+  \node[box, minimum width=4.2cm] (c1) {client: \fn{send\_goal}};
+  \node[fun, minimum width=4.2cm, right=2.2cm of c1] (s1) {server: \fn{handle\_goal}};
+  \node[dec, below=of s1] (d1) {accettato?};
+  \node[fun, minimum width=4.2cm, below=of d1] (s2) {\fn{handle\_accepted}: avvia il lavoro};
+  \node[fun, minimum width=4.2cm, below=of s2] (s3) {ciclo del nodo: \fn{publish\_feedback},\\controllo di \fn{is\_canceling}};
+  \node[fun, minimum width=4.2cm, below=of s3] (s4) {\fn{succeed} / \fn{abort} / \fn{canceled}};
+  \node[box, minimum width=4.2cm, left=2.2cm of s4] (c4) {client: risultato e stato};
+  \node[box, minimum width=4.2cm, left=2.2cm of s3] (c3) {client: feedback};
+  \node[box, minimum width=4.2cm, left=2.2cm of d1] (cr) {client: rifiutato\\(nessun risultato)};
+  \draw[arr] (c1) -- (s1); \draw[arr] (s1) -- (d1);
+  \draw[arr] (d1) -- node[lbl, right]{s\`i} (s2);
+  \draw[arr] (d1) -- node[lbl, above]{no} (cr);
+  \draw[arr] (s2) -- (s3); \draw[arr] (s3) -- (s4);
+  \draw[darr] (s3) -- (c3); \draw[arr] (s4) -- (c4);
+\end{tikzpicture}
+\caption{Un goal di un'action, come nei tre server del progetto. Il ciclo del
+nodo \`e il passo di controllo (\texttt{ros2\_kdl\_node}), la callback della
+scansione (\texttt{laser\_align\_node}) o le callback del client
+\texttt{MoveArm} (\texttt{aruco\_grasp\_node}).}
+\end{figure}
+
+\section{\texttt{ros2\_kdl\_node}: \texttt{MoveArm}}
+\label{sec:wf-movearm}
+
+Il server \topic{/arm/move\_arm} \`e creato nel costruttore subito dopo il
+subscriber di \topic{/arm/goal\_pose} (passo 6 della figura del costruttore).
+
+{\small
+\begin{longtable}{L{4.6cm}L{10.6cm}}
+\toprule
+Funzione & Descrizione \\
+\midrule
+\endhead
+\fn{check\_goal(pose)} &
+\textbf{Uscita:} il motivo per cui il goal non si pu\`o eseguire (tipo di
+traiettoria, braccio in moto, oltre \texttt{max\_reach}), o una stringa vuota.
+\textbf{Chiamata da:} \fn{goal\_subscriber}, \fn{handle\_goal}. \\
+\midrule
+\fn{start\_motion(pose)} &
+Il corpo del vecchio \fn{goal\_subscriber}: posa attuale, asse e angolo della
+rotazione, \fn{KDLPlanner}, \texttt{t\_} = 0, riga \texttt{New goal}.
+\textbf{Chiamata da:} \fn{goal\_subscriber}, \fn{handle\_accepted}. \\
+\midrule
+\fn{goal\_subscriber(msg)} &
+\fn{check\_goal}; se c'\`e un motivo lo scrive (\texttt{Goal rejected}),
+altrimenti \fn{start\_motion}. \\
+\midrule
+\fn{handle\_goal(uuid, goal)} &
+\fn{check\_goal}; \texttt{REJECT} con avviso, o
+\texttt{ACCEPT\_AND\_EXECUTE}. \\
+\midrule
+\fn{handle\_cancel(goal\_handle)} &
+Scrive \texttt{Cancel request received} e accetta. \\
+\midrule
+\fn{handle\_accepted(goal\_handle)} &
+Salva \texttt{goal\_handle\_} e chiama \fn{start\_motion}. \\
+\midrule
+\fn{cmd\_publisher()} (aggiunte) &
+Prima del ramo del moto: se \fn{is\_canceling}, \texttt{t\_} = $T$,
+\texttt{moving\_} falso e \fn{canceled}. Nel moto: feedback ogni 50 passi
+(\texttt{elapsed} = \texttt{t\_}, \texttt{position\_error} =
+\texttt{err\_last\_}). Alla riga \texttt{Motion completed}: \fn{succeed} con
+l'errore finale e \texttt{goal\_handle\_.reset()}. \\
+\bottomrule
+\end{longtable}
+}
+
+\section{\texttt{laser\_align\_node}: \texttt{AlignBase}}
+\label{sec:wf-alignbase}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=0.32cm, every node/.style={font=\small}]
+  \node[fun, minimum width=10cm] (g) {nessun goal $\to$ esce senza pubblicare};
+  \node[fun, minimum width=10cm, below=of g] (a) {annullamento $\to$ \fn{stop}, \fn{canceled}};
+  \node[fun, minimum width=10cm, below=of a] (b) {posa del lidar (una volta) e della base in \texttt{odom} (TF)};
+  \node[fun, minimum width=10cm, below=of b] (c) {centro atteso del muro: da \texttt{odom} al frame della base};
+  \node[fun, minimum width=10cm, below=of c] (d) {seme (cono, o centro atteso), segmento \emph{jump distance}};
+  \node[fun, minimum width=10cm, below=of d] (e) {muro visto: retta, normale, distanza di sicurezza; goal e centro salvati in \texttt{odom}\\
+    muro non visto: se mai visto \fn{stop} e \fn{check\_lost}, altrimenti si usa il goal salvato};
+  \node[fun, minimum width=10cm, below=of e] (i) {errori dal goal salvato, nel frame attuale della base; feedback};
+  \node[fun, minimum width=10cm, below=of i] (j) {verso il punto $\mid$ rotazione $\mid$ dritto sulla normale $\mid$ \fn{succeed} (muro visto)};
+  \foreach \x/\y in {g/a,a/b,b/c,c/d,d/e,e/i,i/j} \draw[arr] (\x) -- (\y);
+\end{tikzpicture}
+\caption{\fn{scan\_callback} dalla fase 5. Senza goal la callback esce subito,
+senza pubblicare.}
+\end{figure}
+
+{\small
+\begin{longtable}{L{4.6cm}L{10.6cm}}
+\toprule
+Funzione & Descrizione \\
+\midrule
+\endhead
+\fn{handle\_goal(uuid, goal)} &
+Rifiuta se c'\`e gi\`a un allineamento o se \texttt{target\_distance} $<$
+\texttt{min\_clearance} + \texttt{tolerance\_distance} (0{,}75~m). \\
+\midrule
+\fn{handle\_cancel(goal\_handle)} & Accetta. \\
+\midrule
+\fn{handle\_accepted(goal\_handle)} &
+Salva il goal, legge la distanza, azzera \texttt{has\_goal\_} e
+\texttt{at\_goal\_}, \texttt{last\_seen\_} = ora. \\
+\midrule
+\fn{scan\_callback(msg)} &
+Figura sopra. La distanza della faccia sotto \texttt{min\_clearance} chiude il
+goal con \fn{abort}; il successo richiede il muro nella scansione attuale e la
+faccia entro \texttt{tolerance\_normal} dalla distanza chiesta. \\
+\midrule
+\fn{check\_lost(reason)} &
+Se il muro non \`e visto da pi\`u di \texttt{lost\_timeout}: \fn{end\_goal}
+fallito con il motivo. \textbf{Chiamata da:} \fn{scan\_callback}, con muro mai
+visto o non visto alla fine. \\
+\midrule
+\fn{lookup\_pose(parent, child, pose)} (6.0) &
+\textbf{Uscita:} la posa di \texttt{child} in \texttt{parent} come
+\texttt{tf2::Transform} (\fn{tf2::fromMsg}), falso con avviso se TF non ce
+l'ha. \textbf{Chiamata da:} \fn{scan\_callback}, per il lidar (una volta) e per
+la base in \texttt{odom}. \\
+\midrule
+\fn{end\_goal(outcome, message, \dots)} (6.0) &
+Ferma la base, riempie il risultato e chiude il goal con \fn{succeed},
+\fn{abort} o \fn{canceled} secondo \texttt{Outcome}. Unico punto di uscita
+del goal. \\
+\bottomrule
+\end{longtable}
+}
+
+\section{\texttt{aruco\_grasp\_node}: \texttt{GraspStep}}
+\label{sec:wf-graspstep}
+
+{\small
+\begin{longtable}{L{4.6cm}L{10.6cm}}
+\toprule
+Funzione & Descrizione \\
+\midrule
+\endhead
+\fn{handle\_goal(uuid, goal)} &
+Rifiuta un comando sconosciuto o un passo gi\`a in corso. \\
+\midrule
+\fn{handle\_cancel(goal\_handle)} &
+Accetta solo durante un moto, e inoltra l'annullamento a
+\texttt{ros2\_kdl\_node} con \fn{async\_cancel\_goal}. \\
+\midrule
+\fn{handle\_accepted(goal\_handle)} &
+Salva il passo; se serve un moto e il server \texttt{MoveArm} non \`e pronto,
+lo chiude; altrimenti \fn{run\_step} e, se restituisce un motivo,
+\fn{finish\_step} fallito. \\
+\midrule
+\fn{run\_step(cmd)} &
+I controlli e le azioni del vecchio \fn{command\_subscriber}; ogni avviso
+diventa il motivo restituito. Per \texttt{attach} imposta
+\texttt{waiting\_attach\_}, per un muro spostato \texttt{retry\_}. \\
+\midrule
+\fn{send\_move(frame)} &
+Goal di \texttt{MoveArm} dal frame (\fn{tf2::toMsg}), inviato con
+\fn{async\_send\_goal} e le tre callback qui sotto; salva la posizione in
+\texttt{last\_goal\_}. \\
+\midrule
+\fn{grasp\_rotation(R\_wall)} (6.0) &
+Orientamento della pinza per la presa: oggi $R_z(\psi)R_y(\pi)$ con $\psi$
+imbardata del muro (\fn{GetRPY}); per un muro inclinato $R_{muro}R_y(\pi)$. \\
+\midrule
+\fn{grasp\_frame(pose)} (6.0) &
+Frame di presa sulla posa del muro (\fn{tf2::fromMsg}): centro della piastra
+e \fn{grasp\_rotation}. \\
+\midrule
+\fn{backed\_off(F, h)} (6.0) &
+Il frame spostato di $h$ all'indietro lungo l'asse $z$ della pinza: tutte le
+pose della sequenza (avvicinamento, presa con $h < 0$, sollevamento, deposito,
+risalita). \\
+\midrule
+\fn{rotation\_angle(R\_a, R\_b)} (6.0) &
+Angolo di $R_a^T R_b$ (\fn{GetRotAngle}): l'errore di orientamento in un
+numero. \\
+\midrule
+\fn{set\_target(pose)} &
+Frame di presa sul muro (\texttt{target\_}) e al deposito (\texttt{place\_}). \\
+\midrule
+\fn{measured\_gripper(G)} (6.0) &
+Posa misurata della pinza da TF come \texttt{KDL::Frame}
+(\fn{tf2::transformToKDL}); al posto di \fn{gripper\_pose}. \\
+\midrule
+\fn{move\_response(goal\_handle)} &
+Puntatore nullo: \texttt{MoveArm} ha rifiutato, il passo fallisce. Altrimenti
+salva \texttt{move\_handle\_}. \\
+\midrule
+\fn{move\_feedback(\dots)} &
+Inoltra l'errore del moto come feedback del passo. \\
+\midrule
+\fn{move\_result(result)} &
+\texttt{CANCELED}: passo annullato; non riuscito: passo fallito con il
+messaggio del moto; \texttt{retry\_}: passo fallito, ``the wall moved'';
+altrimenti passo riuscito. \\
+\midrule
+\fn{finish\_step(outcome, message)} &
+\fn{succeed}, \fn{abort} o \fn{canceled} secondo \texttt{Outcome}, con il
+messaggio; azzera \texttt{step\_handle\_}, \texttt{waiting\_attach\_},
+\texttt{retry\_}. \\
+\midrule
+\fn{gripper\_subscriber} (aggiunta) &
+Con \texttt{attached} e \texttt{waiting\_attach\_}: \fn{finish\_step}
+riuscito. \\
+\midrule
+\fn{arrived()} (aggiunta) &
+Se la pinza non \`e arrivata, scrive la distanza dal goal in millimetri. \\
+\bottomrule
+\end{longtable}
+}
+
+\section{Il coordinatore}
+\label{sec:wf-coordinatore}
+
+Gerarchia: \texttt{BasicNavigator} $\to$ \texttt{BlockedPassageNavigator}
+(\file{blocked\_passage.py}) $\to$ \texttt{MissionCoordinator}.
+
+{\small
+\begin{longtable}{L{4.6cm}L{10.6cm}}
+\toprule
+Funzione & Descrizione \\
+\midrule
+\endhead
+\fn{navigate(pose)} (in \file{blocked\_passage.py}) &
+\fn{goToPose}, poi \fn{getFeedback} finch\'e il task \`e completo; al primo
+recupero \fn{cancelTask}. \textbf{Uscita:} \texttt{reached},
+\texttt{failed} o \texttt{blocked}, e l'ultima posizione della base. \\
+\midrule
+\fn{MissionCoordinator()} &
+Parametri (distanza, timeout, tentativi, pose del braccio con nome, letti da
+\file{config/mission.yaml}) e tre \texttt{ActionClient}. \\
+\midrule
+\fn{wait\_for\_servers()} &
+\fn{wait\_for\_server} sui tre client. \\
+\midrule
+\fn{run\_action(client, goal, timeout, name)} &
+\fn{send\_goal\_async} e \fn{spin\_until\_future\_complete} (5~s) per la
+risposta; \fn{get\_result\_async} e attesa fino al timeout; se scade,
+\fn{cancel\_goal\_async}. \textbf{Uscita:} vero se stato
+\texttt{SUCCEEDED} e \texttt{success}. Scrive messaggio e durata. \\
+\midrule
+\fn{align()}, \fn{move\_arm(nome)}, \fn{grasp\_step(cmd)} &
+Costruiscono il goal della propria action e chiamano \fn{run\_action};
+\fn{move\_arm} legge posizione e rollio, beccheggio, imbardata della posa
+\texttt{poses.<nome>} e li converte con \fn{quaternion\_from\_rpy}. \\
+\midrule
+\fn{remove\_wall()} &
+\fn{move\_arm}(osservazione); \texttt{approach} e \texttt{grasp} fino a 3
+tentativi (\texttt{for \dots\ else}); \texttt{attach}, \texttt{lift},
+\texttt{place}, \texttt{lower}, \texttt{release}; \fn{move\_arm}(\texttt{travel}). \\
+\midrule
+\fn{check\_obstacle()} (in \file{blocked\_passage.py}) &
+Il blocco \`e dovuto a un ostacolo rimovibile? \textbf{Uscita:} la sua
+posizione nel frame \texttt{map} o \texttt{None}. Oggi: celle letali del
+costmap libere nella mappa statica (prima \fn{find\_obstacle}); in un
+ambiente sconosciuto si sostituisce senza cambiare la missione. \\
+\midrule
+\fn{run(coordinator)} &
+\fn{waitUntilNav2Active}, \fn{wait\_for\_servers}; \fn{navigate}; se
+bloccato \fn{check\_obstacle}, \fn{align}, \fn{remove\_wall},
+\fn{clearAllCostmaps}, \fn{navigate}. Si ferma al primo errore con
+\texttt{Mission failed: <fase>}. \\
+\bottomrule
+\end{longtable}
+}
+
+\section{Il launch della missione}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=0.4cm]
+  \node[box, minimum width=9cm] (m) {\file{mission.launch.py}};
+  \node[node, minimum width=5.2cm, below left=0.6cm and -2.6cm of m] (g) {\texttt{GroupAction} (scoped)\\\file{husky\_ur\_kdl.launch.py}};
+  \node[node, minimum width=5.2cm, below right=0.6cm and -2.6cm of m] (t) {\texttt{TimerAction} (\texttt{nav\_delay})};
+  \node[fun, minimum width=5.2cm, below=of t] (n) {\file{husky\_navigation.launch.py}\\(\texttt{params\_file} = \file{navigation.yaml})};
+  \node[fun, minimum width=5.2cm, below=of n] (l) {\texttt{laser\_align\_node}};
+  \node[fun, minimum width=5.2cm, below=of l] (c) {\file{mission\_coordinator.py}\\(se \texttt{mission})};
+  \node[fun, minimum width=5.2cm, below=of g] (s) {Gazebo, controller, \texttt{ros2\_kdl\_node},\\\texttt{aruco\_ros}, \texttt{aruco\_grasp\_node}};
+  \draw[arr] (m) -- (g); \draw[arr] (m) -- (t);
+  \draw[arr] (g) -- (s); \draw[arr] (t) -- (n); \draw[arr] (n) -- (l); \draw[arr] (l) -- (c);
+\end{tikzpicture}
+\caption{Albero di \file{mission.launch.py}. Il gruppo con ambito impedisce
+che \texttt{params\_file} del launch del braccio arrivi a Nav2.}
+\end{figure}
+
+\section{Esempio: un passo della presa}
+
+\begin{enumerate}[nosep]
+  \item il coordinatore: \fn{grasp\_step}(\texttt{"lift"}) $\to$
+        \fn{run\_action} $\to$ goal su \topic{/arm/grasp\_step};
+  \item \texttt{aruco\_grasp\_node}: \fn{handle\_goal} accetta,
+        \fn{handle\_accepted} $\to$ \fn{run\_step}: muro agganciato $\to$
+        \fn{send\_move} 35~cm sopra la quota del marker;
+  \item \texttt{ros2\_kdl\_node}: \fn{handle\_goal} $\to$ \fn{check\_goal},
+        \fn{handle\_accepted} $\to$ \fn{start\_motion}; 1000 passi di
+        \fn{cmd\_publisher}, con un feedback ogni 50;
+  \item ogni feedback $\to$ \fn{move\_feedback} $\to$ feedback del passo;
+  \item \texttt{Motion completed} $\to$ \fn{succeed} $\to$ \fn{move\_result}
+        $\to$ \fn{finish\_step}(vero) $\to$ risultato al coordinatore, che
+        passa a \texttt{place}.
+\end{enumerate}
+
+%======================================================================
+\chapter{Esempio: un goal dall'arrivo al moto}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=0.45cm]
+  \node[box, minimum width=10cm] (u) {\texttt{ros2 topic pub /arm/goal\_pose \dots}};
+  \node[fun, minimum width=10cm, below=of u] (g1) {\fn{goal\_subscriber}: controlli (tipo, moto in corso, portata)};
+  \node[fun, minimum width=10cm, below=of g1] (g2) {posa attuale con \fn{getEEFrame}; $R_f$ = \fn{Rotation::Quaternion}};
+  \node[fun, minimum width=10cm, below=of g2] (g3) {$\theta$, $r$ = \fn{GetRotAngle}$(R_i^T R_f)$;\quad \texttt{planner\_} = \fn{KDLPlanner}$(T, t_c, p_i, p_f)$;\quad \texttt{t\_} = 0};
+  \node[fun, minimum width=10cm, below=of g3] (c) {1000 passi di \fn{cmd\_publisher}, uno per messaggio dei giunti (2~s simulati)};
+  \node[fun, minimum width=10cm, below=of c] (e) {\texttt{t\_} $\ge T$: tiene l'ultimo $q_d$; il goal successivo \`e accettato};
+  \foreach \a/\b in {u/g1,g1/g2,g2/g3,g3/c,c/e} \draw[arr] (\a) -- (\b);
+\end{tikzpicture}
+\caption{Percorso di un goal di posa.}
+\end{figure}
+
+\section{Esempio: presa dal marker}
+
+\begin{enumerate}[nosep]
+  \item \texttt{approach}: \fn{marker\_fresh} $\to$ \fn{set\_target} (posa
+        congelata) $\to$ \fn{publish\_goal} 30~cm sopra $\to$
+        \fn{goal\_subscriber} di \texttt{ros2\_kdl\_node} $\to$ 2~s di moto (dalla fase 5: \fn{send\_move} $\to$ action \texttt{MoveArm});
+  \item \texttt{grasp}: \fn{arrived} (TF) e \fn{marker\_fresh}; confronto con
+        \texttt{target\_}; se il muro \`e fermo, \fn{publish\_goal} 1~mm sotto
+        il marker;
+  \item \texttt{attach}: \fn{arrived} e \fn{gripper\_pose} confrontata con
+        \texttt{target\_}; se i controlli passano, messaggio su
+        \topic{/arm/gripper/attach} $\to$ bridge $\to$ \texttt{DetachableJoint}.
+\end{enumerate}
+
+\section{Esempio: aggancio del muro}
+
+\begin{enumerate}[nosep]
+  \item \texttt{ros2 topic pub /arm/gripper/attach} $\to$ bridge $\to$ topic
+        Gazebo $\to$ \texttt{DetachableJoint} crea il giunto fisso;
+  \item il sistema pubblica \texttt{attached} sul topic di stato $\to$ bridge
+        $\to$ \topic{/arm/gripper/state};
+  \item \fn{gripper\_subscriber} $\to$ \fn{setPayload} con i parametri
+        \texttt{payload\_*} letti dal launch;
+  \item al passo successivo \fn{update} calcola $M$, $C$, $g$ con il muro, e
+        \fn{idCntr} d\`a le coppie per il braccio carico.
+\end{enumerate}
+
+\end{document}

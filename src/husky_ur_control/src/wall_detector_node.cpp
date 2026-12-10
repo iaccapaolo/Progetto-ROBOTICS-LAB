@@ -22,6 +22,7 @@
 #include "sensor_msgs/msg/image.hpp"
 #include "sensor_msgs/msg/camera_info.hpp"
 #include "sensor_msgs/msg/point_cloud2.hpp"
+#include "geometry_msgs/msg/pose_array.hpp"
 #include "geometry_msgs/msg/pose_stamped.hpp"
 #include "cv_bridge/cv_bridge.h"
 #include "image_geometry/pinhole_camera_model.h"
@@ -54,7 +55,8 @@ public:
   {
     reference_frame_ = this->declare_parameter("reference_frame", std::string("arm_base_link"));  // frame of the pose
     floor_frame_ = this->declare_parameter("floor_frame", std::string("base_footprint"));  // on the ground
-    stride_ = this->declare_parameter("stride", 2);                   // one pixel every stride, in u and v
+    stride_ = this->declare_parameter("stride", 1);                   // one pixel every stride, in u and v (320 x 240
+                                                                      // image: the same points as 640 x 480 with 2)
     leaf_size_ = this->declare_parameter("leaf_size", 0.005);         // m, cell of the VoxelGrid
     min_height_ = this->declare_parameter("min_height", 0.20);        // m above the floor: lower points removed
     max_height_ = this->declare_parameter("max_height", 1.00);        // m above the floor
@@ -80,8 +82,8 @@ public:
     depth_subscription_ = this->create_subscription<sensor_msgs::msg::Image>(
       "depth_image", 1, std::bind(&WallDetectorNode::depth_callback, this, _1));
     pose_publisher_ = this->create_publisher<geometry_msgs::msg::PoseStamped>("wall_detector/pose", 10);
-    // Wall seen from afar: position and yaw, in the reference frame of the arm
-    far_publisher_ = this->create_publisher<geometry_msgs::msg::PoseStamped>("wall_detector/far", 10);
+    // Walls seen from afar in one image: position and yaw, in the reference frame of the arm
+    far_publisher_ = this->create_publisher<geometry_msgs::msg::PoseArray>("wall_detector/far", 10);
     // Top of the wall found, to be seen in RViz
     top_publisher_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("wall_detector/top", 10);
 
@@ -217,7 +219,9 @@ private:
     clustering.setInputCloud(above);
     clustering.extract(objects);
 
-    bool far_published = false;
+    geometry_msgs::msg::PoseArray far_walls;
+    far_walls.header.stamp = msg->header.stamp;
+    far_walls.header.frame_id = reference_frame_;
     for (const auto & indices : objects) {
       Cloud::Ptr object(new Cloud);
       pcl::copyPointCloud(*above, indices, *object);
@@ -248,20 +252,17 @@ private:
         seen = footprint.length <= long_side_ + size_tolerance_ && footprint.width <= short_side_ + size_tolerance_;
         far_yaw = wall_yaw(footprint.major);
       }
-      if (seen && !far_published) {
-        geometry_msgs::msg::PoseStamped far;
-        far.header.stamp = msg->header.stamp;
-        far.header.frame_id = reference_frame_;
-        far.pose.position.x = object_centre.x();
-        far.pose.position.y = object_centre.y();
-        far.pose.position.z = object_max.z;
-        far.pose.orientation = yaw_to_quaternion(far_yaw);
-        far_publisher_->publish(far);
-        far_published = true;
+      if (seen) {
+        geometry_msgs::msg::Pose far;
+        far.position.x = object_centre.x();
+        far.position.y = object_centre.y();
+        far.position.z = object_max.z;
+        far.orientation = yaw_to_quaternion(far_yaw);
+        far_walls.poses.push_back(far);
         RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
           "Wall seen from afar at [%.2f, %.2f], yaw %.2f rad, %.2f m from the arm base (top at %.3f m, %zu points, "
-          "at least %.0f)", far.pose.position.x, far.pose.position.y, far_yaw,
-          std::hypot(far.pose.position.x, far.pose.position.y), object_top, object->size(), min_points_far);
+          "at least %.0f)", far.position.x, far.position.y, far_yaw,
+          std::hypot(far.position.x, far.position.y), object_top, object->size(), min_points_far);
       }
 
       // 7. Top of the object: the horizontal plane (normal within plane_angle of the vertical), with RANSAC
@@ -325,7 +326,10 @@ private:
       RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
         "Wall at [%.4f, %.4f, %.4f], yaw %.3f rad, top %.3f x %.3f m at %.3f m (%zu objects, %zu top points)",
         box.centre.x(), box.centre.y(), max_pt.z, yaw, length, width, height, objects.size(), top->size());
-      return;   // one wall: the first object that passes the check
+      break;   // one wall under the gripper: the first object that passes the check
+    }
+    if (!far_walls.poses.empty()) {
+      far_publisher_->publish(far_walls);
     }
   }
 
@@ -382,7 +386,7 @@ private:
   rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr info_subscription_;
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr depth_subscription_;
   rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr pose_publisher_;
-  rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr far_publisher_;
+  rclcpp::Publisher<geometry_msgs::msg::PoseArray>::SharedPtr far_publisher_;
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr top_publisher_;
 };
 

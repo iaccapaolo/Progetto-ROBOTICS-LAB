@@ -1,0 +1,364 @@
+\chapter{Verifiche e risultati}
+\label{ch:risultati}
+
+Ogni fase \`e stata verificata in simulazione prima del commit. Le prove sono
+state eseguite sia con la GUI di Gazebo sia in container di prova senza
+grafica (\texttt{gz\_args:="-s -v 1 empty.sdf"}).
+
+\section{Base e sensori (fase 1)}
+
+\begin{itemize}
+  \item \texttt{ros2 control list\_controllers} riporta
+        \texttt{joint\_state\_broadcaster}, \texttt{platform\_velocity\_controller}
+        e \texttt{arm\_effort\_controller} attivi.
+  \item La base si muove con \texttt{teleop\_twist\_keyboard} su
+        \topic{/platform/cmd\_vel\_unstamped}, anche con il braccio montato, e
+        \texttt{tf2\_echo odom base\_link} mostra la posa che cambia.
+  \item \textbf{Lidar}: \topic{/platform/scan} a circa 10~Hz con frame
+        \texttt{lidar\_link}. Una scatola di 1~m con la faccia anteriore a
+        1{,}67~m dal centro della base viene misurata a 1{,}14~m, il valore
+        atteso dato che il lidar \`e 0{,}53~m davanti al centro.
+  \item \textbf{Telecamera}: \topic{/arm/camera/image} a circa 14--15~Hz con
+        frame \texttt{arm\_camera\_optical\_frame}; la vista segue il polso e
+        inquadra un oggetto posto davanti alla base.
+\end{itemize}
+
+\section{Mantenimento della posa (fase 2b)}
+
+\begin{itemize}
+  \item Il braccio non cade all'avvio: viene sostenuto dalla compensazione
+        della gravit\`a fin dal primo passo simulato.
+  \item A base ferma i giunti restano entro circa $10^{-6}$~rad dalla posa di
+        riferimento.
+  \item Con la base che accelera e curva l'errore resta di pochi milliradianti.
+\end{itemize}
+
+\section{Traiettoria cartesiana (fase 2c)}
+
+Nella posa iniziale la flangia \`e in $(0{,}492;\ 0{,}133;\ 0{,}488)$~m in
+\texttt{arm\_base\_link}, come previsto dalla cinematica diretta. Con
+\texttt{ros2\_kdl\_node} la retta va da quel punto a $(0{,}64;\ 0{,}133;\
+0{,}34)$, 15~cm avanti e 15~cm in basso, in 4~s, dopo 2~s di attesa. L'errore
+\`e la norma stampata dal nodo a ogni passo: la distanza tra la posizione
+desiderata dal planner e la flangia reale.
+
+\begin{center}
+\begin{tabular}{lcc}
+\toprule
+Prova & Errore massimo & Errore finale \\
+\midrule
+profilo trapezoidale, base ferma & 0{,}10~mm & 0{,}01~mm \\
+profilo cubico, base ferma & 0{,}10~mm & 0{,}01~mm \\
+trapezoidale, la base parte a 0{,}8~m/s in curva durante il moto & 10{,}6~mm & 0{,}08~mm \\
+trapezoidale senza \texttt{start\_delay} (traiettoria durante la caduta) & 30--50~mm & --- \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Il picco con la base in moto \`e dovuto all'accelerazione brusca della base,
+non modellata da KDL; nella missione il braccio lavora a base ferma. A fine
+moto \texttt{tf2\_echo arm\_base\_link arm\_tool0} d\`a
+$(0{,}640;\ 0{,}133;\ 0{,}340)$ e l'orientamento resta quello iniziale
+(quaternione $(0;\ 0{,}707;\ 0{,}001;\ 0{,}707)$). La traiettoria circolare
+(\texttt{traj\_type:=circular}) non \`e ancora stata provata.
+
+\paragraph{Nodo precedente.} Con \texttt{arm\_control\_node}, il nodo scritto
+prima di passare a quello del corso, i goal arrivavano da un topic: su quattro
+rette in sequenza, anche con la base in moto, l'errore massimo era tra 0{,}11 e
+0{,}37~mm e quello finale tra 0{,}09 e 0{,}13~mm. Il nodo del corso d\`a
+risultati uguali o migliori.
+
+\section{Orientamento e presa (fase 2d)}
+
+Le prove sono state eseguite nel mondo \file{wall.sdf}, con profilo
+trapezoidale, mandando i goal su \topic{/arm/goal\_pose} uno alla volta. Il
+nodo stampa a ogni passo la norma dell'errore di posizione e di quello di
+orientamento (\texttt{The error norm is : \dots{} orientation : \dots}),
+come nella fase 2c.
+
+\paragraph{Pose senza carico.}
+\begin{center}\small
+\begin{tabular}{lccc}
+\toprule
+Goal & Rotaz. & Err. posizione max / fin. & Err. orient. max \\
+\midrule
+allineamento al muro & $20^\circ$ & $<0{,}001$~mm & $2\cdot10^{-5}$~rad \\
+discesa sulla piastra & --- & 0{,}010 / 0{,}007~mm & $2\cdot10^{-5}$~rad \\
+salita & --- & 0{,}010 / 0{,}006~mm & $2\cdot10^{-5}$~rad \\
+spostamento con imbardata a $90^\circ$ & $70^\circ$ & 0{,}015 / 0{,}008~mm & $7\cdot10^{-5}$~rad \\
+inclinazione di $30^\circ$ & $94^\circ$ & 0{,}015 / 0{,}007~mm & $9\cdot10^{-5}$~rad \\
+ritorno in verticale & $30^\circ$ & 0{,}008 / 0{,}007~mm & $2\cdot10^{-5}$~rad \\
+goal a 0{,}92~m & --- & rifiutato (oltre \texttt{max\_reach}) & --- \\
+\bottomrule
+\end{tabular}
+\end{center}
+A fine moto \texttt{tf2\_echo arm\_base\_link arm\_grasp\_point} riporta gli
+orientamenti attesi (imbardata $-2{,}79$~rad dopo l'allineamento, beccheggio
+0{,}524~rad dopo l'inclinazione). Dopo la discesa il muro \`e rimasto in
+$(0{,}80;\ 0;\ 0{,}175)$ con imbardata 0{,}35: la pinza lo tocca senza
+spostarlo.
+
+\paragraph{Sequenza di presa con il carico nel modello.}
+\begin{center}\small
+\begin{tabular}{lccc}
+\toprule
+Passo & Rotaz. & Err. posizione max / fin. & Err. orient. max \\
+\midrule
+allineamento & $20^\circ$ & $<0{,}001$~mm & $2\cdot10^{-5}$~rad \\
+discesa & --- & 0{,}010 / 0{,}007~mm & $2\cdot10^{-5}$~rad \\
+sollevamento con 1~kg & --- & 0{,}235 / 0{,}014~mm & $2\cdot10^{-3}$~rad \\
+spostamento con rotazione & $70^\circ$ & 0{,}035 / 0{,}026~mm & $3\cdot10^{-4}$~rad \\
+discesa a terra & --- & 0{,}021 / 0{,}016~mm & $7\cdot10^{-5}$~rad \\
+risalita dopo lo sgancio & --- & 0{,}016 / 0{,}009~mm & $3\cdot10^{-5}$~rad \\
+\bottomrule
+\end{tabular}
+\end{center}
+Il picco del sollevamento \`e subito dopo l'aggancio: il giunto fisso si
+chiude con un piccolo urto, poi l'errore si riassorbe. Il muro \`e stato
+posato in $(0{,}593;\ 0{,}558;\ 0{,}175)$ nel frame del mondo, dritto, con
+imbardata 1{,}5708~rad. La posizione attesa era circa $(0{,}60;\ 0{,}55)$; lo
+scarto di circa 1~cm viene da dove si \`e chiuso il giunto rispetto al centro
+della piastra. Senza il carico nel modello, in una prova precedente con il
+muro dritto, l'errore durante il trasporto arrivava a circa 10~mm con
+un'oscillazione lenta del polso (sezione~\ref{sec:payload}).
+
+\section{Visione (fase 3)}
+
+\paragraph{Stima della posa del marker.} Dalla posa di osservazione, a braccio
+fermo, confrontata con la posa vera da Gazebo. La base, cadendo allo spawn,
+arretra di 7{,}7~mm: il marker vero \`e in $(0{,}5577;\ 0{,}0008;\ -0{,}0012)$~m in
+\texttt{arm\_base\_link}.
+
+\begin{center}
+\begin{tabular}{lcc}
+\toprule
+& Stima di \texttt{aruco\_ros} & Errore \\
+\midrule
+$x$ & 0{,}5583~m & 0{,}6~mm \\
+$y$ & 0{,}0010~m & 0{,}2~mm \\
+$z$ & $-0{,}0027$~m & 1{,}5~mm \\
+imbardata & 0{,}353~rad & 0{,}003~rad ($0{,}2^\circ$) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Lo spostamento della base spiega anche lo scarto di circa 1~cm del muro
+posato nella fase 2d: i goal scritti a mano lo prendevano 7{,}7~mm fuori
+centro. Con la visione la posizione \`e misurata.
+
+\paragraph{Visibilit\`a.} A 15~cm sopra il muro il marker non \`e riconosciuto
+(esce dall'immagine); a 30~cm s\`i, anche con la pinza ruotata di
+$\pm 20^\circ$ e spostata di qualche centimetro: la posa stimata in
+\texttt{arm\_base\_link} resta ferma mentre la telecamera si muove, a conferma
+della composizione con TF.
+
+\paragraph{Sequenza di presa.} La sequenza \texttt{approach}, \texttt{grasp},
+\texttt{attach}, \texttt{lift}, \texttt{place}, \texttt{lower},
+\texttt{release} di \texttt{aruco\_grasp\_node} prende il muro, lo ruota e lo
+posa nella zona di deposito, senza coordinate scritte a mano.
+
+\section{Navigazione (fase 4)}
+
+\paragraph{Taratura dell'odometria.} Rotazione sul posto a 0{,}2~rad/s,
+odometria confrontata con la posa vera da Gazebo: rapporto 1{,}053 con
+$k = 1{,}875$, 0{,}938 con 1{,}97, 0{,}963 con 1{,}92; scelto $k = 1{,}90$
+(sezione~\ref{sec:slam}).
+
+\paragraph{Mappa.} Con i parametri del corso le prove davano pareti doppie e
+una stanza ruotata di circa $25^\circ$, anche guidando piano. Con
+\texttt{minimum\_travel} a 0{,}2, \texttt{HuberLoss}, il nodo sincrono e
+l'odometria tarata, la mappa salvata ha 184 $\times$ 96 celle di 5~cm, con
+origine $(-0{,}83;\ -2{,}05)$: due stanze complete, porta aperta, pareti
+singole, con qualche cella frammentata lungo la divisoria (spessa 10~cm, vista
+dai due lati). \`E ruotata di circa $5^\circ$ rispetto agli assi del mondo.
+
+\paragraph{Localizzazione e navigazione.} La scansione si sovrappone alle
+pareti della mappa e le particelle di AMCL restano raccolte attorno al robot
+con la posa iniziale $(0, 0, 0)$; i goal nella stanza A vengono raggiunti
+con rotazioni lente.
+
+\paragraph{Passaggio bloccato e allineamento.} Con il muro nella porta e il
+goal $(6;\ 0)$, \texttt{blocked\_passage.py} annulla il goal al primo
+recupero, che ferma la base, e trova il muro nel costmap;
+\texttt{laser\_align\_node} porta poi la base di fronte alla faccia del muro e
+termina con \texttt{Base aligned}. Dalla posa di osservazione a 40~cm la
+telecamera vede il marker e la sequenza di presa rimuove il muro.
+
+In una prova partita dall'origine, a 2{,}8~m dal muro (perch\'e il passaggio
+bloccato era fallito, vedi sotto), \texttt{laser\_align\_node} ha seguito il
+muro in tutte le scansioni, con 16--86 punti nel segmento e la normale stimata
+coerente con l'imbardata del muro ($0{,}35$~rad), ed \`e arrivato in
+$(2{,}80;\ -0{,}34)$, a circa 8~cm dal punto geometrico $(2{,}80;\ -0{,}26)$.
+La riga di diagnostica ha mostrato anche perch\'e quella prova si era fermata:
+con la tolleranza di 5~cm la base ha continuato a inseguire il punto, ha
+girato fino a $-0{,}67$~rad, e il muro \`e uscito dal campo del lidar.
+
+Le prove sono state controllate a vista in Gazebo e RViz e dai messaggi dei
+nodi; gli errori di posizionamento della base non sono ancora stati misurati
+su prove ripetute (criteri della fase 5).
+
+\section{Integrazione (fase 5)}
+
+\begin{itemize}
+  \item \textbf{Action provate una per una} con \texttt{ros2 action
+        send\_goal}, prima del coordinatore. \texttt{MoveArm}: goal di
+        osservazione \texttt{SUCCEEDED} con errore finale di 6~$\mu$m; goal a
+        0{,}81~m dalla base del braccio rifiutato (\texttt{max\_reach});
+        annullamento a met\`a moto con il braccio fermo sul posto, e goal
+        successivo accettato. \texttt{AlignBase} nel mondo \file{wall.sdf}:
+        goal a 1{,}2~m e poi a 0{,}75~m raggiunti senza riavviare il nodo,
+        muro allontanato con lo stesso orientamento raggiunto, abort dopo 2~s
+        con il muro caduto. \texttt{GraspStep}: la sequenza dei sette passi con
+        risultati \texttt{SUCCEEDED}.
+  \item \textbf{Missione completa nell'arena}, con un solo comando: Nav2
+        trova il passaggio bloccato con la base a circa 3~m dalla porta
+        (ostacolo in $(3{,}48;\ 0{,}38)$ nel frame \texttt{map}),
+        l'allineamento dura circa 12~s, il moto di osservazione 2~s, la
+        sequenza di presa sposta il muro e la base raggiunge il goal nella
+        stanza B.
+  \item I criteri di successo (sezione~\ref{sec:criteri}) non sono ancora
+        stati misurati su prove ripetute.
+\end{itemize}
+
+\section{Problemi incontrati}
+
+\begin{longtable}{p{4.3cm}p{10.9cm}}
+\toprule
+\textbf{Problema} & \textbf{Causa e soluzione} \\
+\midrule
+\endhead
+Il braccio cade allo spawn (2b) &
+Con l'interfaccia \texttt{effort} i giunti sono in coppia nulla prima che i
+controller siano attivi. Avvio in pausa, spawner con
+\texttt{--switch-timeout}, avvio della simulazione dopo 5~s
+(sezione~\ref{sec:pausa}). \\
+Posa iniziale singolare (2c) &
+Braccio dritto: $\sigma_{min} = 0$. Nuova posa con gomito piegato. \\
+Goal irraggiungibile (2c) &
+Il riferimento finisce nella singolarit\`a del braccio steso e non si
+riprende. Il punto finale deve restare entro circa 0{,}80~m
+(sezione~\ref{sec:reach}). \\
+\texttt{process has died}, exit code $-11$ (2c) &
+Nel nodo precedente, segmentation fault: \texttt{ref\_robot\_->addEE()}
+chiamato prima di creare \texttt{ref\_robot\_} (puntatore vuoto). Senza nodo il
+braccio riceveva coppia nulla e cadeva. Corretto l'ordine delle istruzioni. \\
+Errore di 30--50~mm a inizio retta (2c) &
+Il robot nasce a 0{,}3~m e cade sul pavimento mentre la traiettoria parte.
+Attesa \texttt{start\_delay} di 2~s (sezione~\ref{sec:delay}). \\
+Il braccio si affloscia con il nodo del corso (2c) &
+Il file dei parametri iniziava ancora con \texttt{arm\_control\_node:}: ROS~2
+applica i parametri solo al nodo con quel nome, e \texttt{ros2\_kdl\_node}
+usava i default (\texttt{cmd\_interface: position}, comandi su un topic che
+nessuno legge). Corretto il nome del nodo nel YAML. \\
+Compilazione fallita: \texttt{can't find .../launch} (2c) &
+Il CMakeLists del corso installa la cartella \file{launch/}, non ancora
+creata. Aggiunto \file{husky\_ur\_kdl.launch.py}. \\
+Il muro non compare, la simulazione resta in pausa (2d) &
+\texttt{worlds} mancava in \texttt{install(DIRECTORY ...)}, e in
+\texttt{gz\_args} mancava lo spazio dopo \texttt{-v 1}: Gazebo riceveva
+\texttt{-v 1/home/...} e apriva il mondo di default, senza il servizio
+\texttt{/world/wall\_world/control}. \\
+Il braccio cade all'avvio (2d) &
+Refuso \texttt{arm\_base\_links} nel YAML: la catena resta vuota e il nodo
+termina alla scrittura dei limiti dei giunti; senza coppie il braccio crolla. \\
+Oscillazione lenta del polso con il muro (2d) &
+Il modello non conteneva il muro: inerzia del polso sottostimata di circa 70
+volte. Carico aggiunto al modello KDL (sezione~\ref{sec:payload}). \\
+Goal rifiutati nelle prove in sequenza (2d) &
+La simulazione andava pi\`u lenta del tempo reale e i goal mandati a tempo
+fisso arrivavano a moto non finito. I goal vanno mandati a braccio fermo. \\
+Marker non riconosciuto (3) &
+La texture del corso non ha margine bianco e il muro \`e scuro: marker
+appoggiato su una piastra bianca. A 15~cm non entra nell'immagine: posa di
+osservazione a 30~cm. \\
+\texttt{tf2/exceptions.h: No such file} (3) &
+\texttt{tf2} e \texttt{tf2\_ros} trovati con \texttt{find\_package} ma non
+aggiunti ad \texttt{ament\_target\_dependencies} del nodo, che collega al
+target i percorsi degli header. \\
+\texttt{ros2 topic}: \texttt{!rclpy.ok()} (3) &
+Daemon di \texttt{ros2cli} in uno stato non valido: \texttt{ros2 daemon stop}
+oppure l'opzione \texttt{--no-daemon}. \\
+Terminale intasato (3) &
+Una riga di errore a ogni passo, 500 al secondo: sostituita da una riga a
+inizio e una a fine moto. \\
+\texttt{FileNotFoundError} su \file{models/wall/model.sdf} (4) &
+Il modello era nella cartella \file{worlds/} e \file{models} non era in
+\texttt{install(DIRECTORY ...)}. \\
+\texttt{Unable to read file arena.sdf} (4) &
+Il file conteneva solo un frammento del mondo: va scritto completo, con
+sistemi, luce e suolo come \file{wall.sdf}. \\
+\texttt{map\_saver\_cli}: \texttt{Failed to spin map subscription} (4) &
+Timeout di default troppo breve: \texttt{-p save\_map\_timeout:=10.0}. \\
+Mappa ruotata di $55^\circ$ (4) &
+SLAM riavviato senza riavviare la simulazione: la mappa nasce sulla posa
+corrente dell'odometria. SLAM e simulazione vanno riavviati insieme. \\
+Mappa incompleta (4) &
+Il lidar di $180^\circ$ non vede dietro il robot, e ruotando sul posto le
+pareti lontane non entravano: la mappatura richiede di avvicinarsi alle
+pareti. \\
+Pareti doppie, stanza ruotata di $25^\circ$ (4) &
+Lidar di $180^\circ$, rotazioni skid-steer che slittano, arena senza dettagli,
+grafo troppo fitto. \texttt{minimum\_travel} 0{,}2, \texttt{HuberLoss},
+odometria tarata, rotazioni lente (sezione~\ref{sec:slam}). \\
+\texttt{No executable found} (4) &
+\file{blocked\_passage.py} non era in \texttt{install(PROGRAMS ...)} del
+\file{CMakeLists.txt}; \file{src/laser\_align\_node.cpp} non era nella
+cartella \file{src/} del pacchetto. \\
+\texttt{failed to send response} sul servizio \texttt{get\_state} (4) &
+Avviso di FastDDS: la risposta al primo servizio pu\`o perdersi se il canale di
+ritorno non \`e ancora collegato. \texttt{BasicNavigator} la aspetta senza
+timeout; se il nodo resta fermo, si rilancia. \\
+Allineamento a scatti (4) &
+La base avanzava solo con errore di direzione sotto 0{,}1~rad, e il goal
+spostato di lato lo faceva superare di continuo: avanzamento scalato con
+$\cos\alpha$. \\
+La base perde il muro alla fine dell'allineamento (4) &
+Con tolleranza di 5~cm, vicino al punto la base girava per correggere pochi
+centimetri laterali e il muro usciva dal campo del lidar: tolleranza 15~cm,
+isteresi 30~cm. \\
+Base allineata a un altro oggetto (4) &
+Il seme del segmento era sempre il punto pi\`u vicino nel cono davanti: girando
+la base, ci entrava il bordo della porta. Il seme segue il centro del muro
+della scansione precedente. \\
+Marker non visibile dopo l'allineamento (4) &
+Con la base fino a 15~cm fuori posto, a 30~cm il marker \`e al bordo
+dell'immagine: posa di osservazione a 40~cm (calcolata con la cinematica
+diretta). \\
+\texttt{collision ahead}, il robot non parte; ostacolo finto sulla parete nord (4) &
+Posa iniziale di AMCL con imbardata 0 su una mappa ruotata di $5^\circ$:
+scansione proiettata ruotata, pareti segnate fuori posto nel costmap.
+\texttt{yaw: 0.087} nella posa iniziale. \\
+Goal di \texttt{MoveArm} rifiutato (5) &
+$(0{,}55;\ 0;\ 0{,}60)$ \`e a 0{,}81~m dalla base del braccio, oltre
+\texttt{max\_reach}: il controllo funzionava. Il client vede solo il rifiuto,
+il motivo \`e nel log del server. \\
+La base spinge e fa cadere il muro (5) &
+Goal a 0{,}70~m: fermandosi fino a 15~cm prima e ruotando, gli spigoli della
+base (raggio 0{,}60~m) entrano nel muro. Goal sotto 0{,}75~m rifiutati, abort
+sotto 0{,}60~m (sezione~\ref{sec:alignbase}). \\
+Muro perso con il muro vicino (5) &
+Il lidar vede solo davanti a s\'e, 0{,}53~m davanti al centro della base:
+girando, il muro passava di fianco. Goal salvato nel frame \texttt{odom}. \\
+Muro ruotato di $90^\circ$ (5) &
+Due facce nella scansione, retta sbagliata. Fuori dall'arena; rimandato alla
+fase 6. \\
+Errore di compilazione dopo la modifica dei membri (5) &
+Sostituendo la riga dei membri, quella con \texttt{reposition\_distance\_} e
+\texttt{track\_distance\_} era stata cancellata: rimessa con
+\texttt{lost\_timeout\_}. \\
+\texttt{grasp}: braccio ``non all'avvicinamento'' (5) &
+Comparso dopo i moti a 2~s. \fn{arrived()} ora scrive la distanza della
+pinza dal goal; ricompilato il nodo, il problema non si \`e ripresentato. \\
+Marker tagliato nell'immagine (5) &
+Base fino a 15~cm pi\`u lontana del previsto e telecamera 7~cm dietro il
+punto di presa: terza fase dell'allineamento (2~cm) e osservazione in
+$x = 0{,}62$. \\
+\texttt{No executable found} per il coordinatore (5) &
+Lo script non era eseguibile: \texttt{chmod +x}, poi ricompilare, perch\'e
+\texttt{install(PROGRAMS)} copia anche i permessi. \\
+\texttt{No critics defined for FollowPath} (5) &
+Nel launch unico Nav2 riceveva \file{kdl\_param.yaml}: argomento
+\texttt{params\_file} con lo stesso nome nei due launch inclusi.
+\texttt{GroupAction} con ambito (sezione~\ref{sec:launch-missione}). \\
+\bottomrule
+\end{longtable}

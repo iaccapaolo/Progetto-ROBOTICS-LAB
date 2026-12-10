@@ -37,19 +37,19 @@ def generate_launch_description():
 
     remove_wall_arg = DeclareLaunchArgument(
         'remove_wall', default_value='true',
-        description='Remove the movable wall from the simulation (true to build the static map)'
+        description='Remove the movable walls from the simulation (true to build the static map)'
     )
 
     rviz_arg = DeclareLaunchArgument(
         'rviz', default_value='true', description='Start RViz with the SLAM view'
     )
 
-    # The movable wall must not be part of the static map: remove it from the simulation
+    # The movable walls must not be part of the static map: remove all of them (wall_1, wall_2, ...) from the simulation
     remove_wall = ExecuteProcess(
-        cmd=['ign', 'service', '-s', ['/world/', LaunchConfiguration('world'), '/remove'],
-             '--reqtype', 'ignition.msgs.Entity',
-             '--reptype', 'ignition.msgs.Boolean',
-             '--timeout', '3000', '--req', 'name: "wall" type: MODEL'],
+        cmd=['bash', '-c', [
+            'for wall in $(ign model --list | grep -o "wall_[0-9]*"); do ign service -s /world/',
+            LaunchConfiguration('world'), '/remove --reqtype ignition.msgs.Entity --reptype ignition.msgs.Boolean',
+            ' --timeout 3000 --req "name: \\"$wall\\" type: MODEL"; done']],
         output='screen',
         condition=IfCondition(LaunchConfiguration('remove_wall')),
     )

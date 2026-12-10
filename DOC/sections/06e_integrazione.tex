@@ -1,0 +1,441 @@
+\chapter{Integrazione (fase 5)}
+\label{ch:integrazione}
+
+Fino alla fase 4 ogni passo della missione si avviava a mano: si aspettava la
+riga \texttt{Motion completed} o \texttt{Base aligned} nel log e si lanciava
+il passo successivo. Nella fase 5 ogni passo diventa una \emph{action} ROS~2,
+con goal, feedback e risultato, e un coordinatore le chiama in sequenza, da
+un solo launch.
+
+\begin{center}
+\begin{tikzpicture}[
+  node distance=5mm and 7mm,
+  box/.style={draw, rounded corners, align=center, font=\small, minimum height=8mm},
+  arr/.style={-{Stealth}, thick}]
+  \node[box, fill=blue!8] (coord) {\texttt{mission\_coordinator.py}};
+  \node[box, below left=12mm and 2mm of coord] (nav) {Nav2\\\topic{/navigate\_to\_pose}};
+  \node[box, below=12mm of coord] (align) {\texttt{laser\_align\_node}\\\topic{/platform/align\_base}};
+  \node[box, below right=12mm and 2mm of coord] (grasp) {\texttt{aruco\_grasp\_node}\\\topic{/arm/grasp\_step}};
+  \node[box, below=10mm of grasp] (kdl) {\texttt{ros2\_kdl\_node}\\\topic{/arm/move\_arm}};
+  \draw[arr] (coord) -- (nav);
+  \draw[arr] (coord) -- (align);
+  \draw[arr] (coord) -- (grasp);
+  \draw[arr] (grasp) -- (kdl);
+  \draw[arr] (coord.east) -| ([xshift=8mm]kdl.east) -- (kdl.east);
+\end{tikzpicture}
+\end{center}
+
+Il coordinatore usa \texttt{MoveArm} direttamente per la posa di
+osservazione; \texttt{aruco\_grasp\_node} lo usa per i moti dei passi della
+presa.
+
+\section{Perch\'e le action (5.1)}
+\label{sec:action}
+
+Un moto del braccio, un allineamento o un passo della presa durano secondi,
+possono fallire e devono poter essere annullati. Un'action ha un
+\emph{goal}, un \emph{feedback} pubblicato durante l'esecuzione e un
+\emph{risultato} inviato una volta alla fine, e il client pu\`o annullarla.
+Un topic non dice al mittente se il goal \`e stato eseguito; un service
+bloccherebbe il chiamante senza feedback. Prima della fase 5, con la
+simulazione pi\`u lenta del tempo reale, i goal mandati a tempo fisso
+arrivavano durante il moto precedente e venivano rifiutati.
+
+Un'action \`e fatta di tre servizi (invio del goal, annullamento, richiesta
+del risultato) e due topic (feedback e stato). Il server chiude un goal
+accettato in tre modi: \fn{succeed}, \fn{abort} (ci ha provato e non ce l'ha
+fatta) o \fn{canceled} (l'ha chiesto il client).
+
+Le interfacce sono nel pacchetto \texttt{husky\_ur\_interfaces}, con la
+stessa struttura di \texttt{ros2\_package\_interfaces} del corso:
+\texttt{rosidl\_generate\_interfaces} genera i tipi C++ e Python, e
+\texttt{action\_msgs} fornisce identificativo e stato del goal. \`E un
+pacchetto separato, come nel corso, perch\'e le action servono a tre
+pacchetti.
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{lXXX}
+\toprule
+\textbf{Action} & \textbf{Goal} & \textbf{Feedback} & \textbf{Risultato} \\
+\midrule
+\texttt{MoveArm} & posa del punto di presa (\texttt{geometry\_msgs/Pose}) &
+  tempo, errore di posizione & esito, messaggio, errore finale \\
+\texttt{AlignBase} & distanza della faccia dal centro della base &
+  errori di posizione e di imbardata & esito, messaggio, distanza raggiunta, errore di imbardata \\
+\texttt{GraspStep} & comando (\texttt{approach} \dots\ \texttt{release}) &
+  errore del moto del braccio & esito, messaggio \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\section{Server senza thread}
+\label{sec:server}
+
+I server seguono il tutorial ufficiale di Humble ``Writing an action server
+and client (C++)'': \fn{create\_server} con tre callback.
+\begin{itemize}
+  \item \fn{handle\_goal} accetta o rifiuta subito il goal;
+  \item \fn{handle\_cancel} accetta o rifiuta la richiesta di annullamento;
+  \item \fn{handle\_accepted} avvia il lavoro.
+\end{itemize}
+Nel tutorial \fn{handle\_accepted} avvia un thread con un ciclo che lavora e
+dorme. Nei nodi del progetto quel ciclo esiste gi\`a: in
+\texttt{ros2\_kdl\_node} \`e il passo di controllo a ogni messaggio dei joint
+state (500~Hz), in \texttt{laser\_align\_node} la callback della scansione
+(10~Hz). Quindi \fn{handle\_accepted} avvia solo il moto, e il ciclo
+pubblica il feedback, controlla \fn{is\_canceling()} e chiude il goal.
+L'executor \`e single-thread ed esegue una callback alla volta: senza thread
+non ci sono variabili condivise da proteggere.
+
+\section{\texttt{MoveArm} in \texttt{ros2\_kdl\_node} (5.2)}
+\label{sec:movearm}
+
+Il topic \topic{/arm/goal\_pose} resta per le prove a mano. Topic e action
+passano dagli stessi controlli: il corpo di \fn{goal\_subscriber} \`e diviso
+in \fn{check\_goal}, che restituisce il motivo del rifiuto o una stringa
+vuota, e \fn{start\_motion}, che pianifica la retta.
+\begin{lstlisting}[language=C++]
+rclcpp_action::GoalResponse handle_goal(const rclcpp_action::GoalUUID & uuid,
+                                        std::shared_ptr<const MoveArm::Goal> goal){
+    (void)uuid;
+    std::string reason = check_goal(goal->pose);
+    if (!reason.empty()){
+        RCLCPP_WARN(get_logger(), "Action goal rejected: %s", reason.c_str());
+        return rclcpp_action::GoalResponse::REJECT;
+    }
+    return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
+}
+void handle_accepted(const std::shared_ptr<GoalHandleMoveArm> goal_handle){
+    goal_handle_ = goal_handle;
+    start_motion(goal_handle->get_goal()->pose);
+}
+\end{lstlisting}
+Nel ciclo di controllo:
+\begin{itemize}
+  \item \textbf{feedback} ogni 50 passi (10~Hz), con il tempo e l'errore di
+        posizione che il nodo calcola gi\`a per le statistiche del moto;
+  \item \textbf{risultato} alla riga \texttt{Motion completed}, con l'errore
+        finale in metri;
+  \item \textbf{annullamento}: se \fn{is\_canceling()}, $t = T$ e il passo
+        successivo entra nel ramo che tiene fermo il braccio sull'ultimo
+        riferimento.
+\end{itemize}
+Un goal rifiutato non ha risultato: il client vede solo il rifiuto, il
+motivo (per esempio \texttt{beyond max\_reach}) \`e nel log del nodo.
+
+\paragraph{Moti di 2~s.} Per accelerare la missione la durata dei moti
+\`e passata da 4 a 2~s, e l'accelerazione da 1 a 0{,}5~s. Il passo di
+integrazione del nodo del corso \`e $dt = T/N$, con $N$ =
+\texttt{trajectory\_len}: perch\'e resti 2~ms, un passo per messaggio dei
+joint state, $N$ \`e sceso da 2000 a 1000. Cambiando solo $T$, $dt$ sarebbe
+1~ms: il riferimento avanzerebbe a met\`a del tempo vero e le velocit\`a di
+giunto integrate in $q_d$ sarebbero sbagliate di un fattore 2. Sul moto pi\`u
+lungo (\texttt{place}, circa 0{,}6~m con il muro) la velocit\`a massima \`e
+$L/(T - t_a) = 0{,}4$~m/s e l'accelerazione $0{,}8$~m/s$^2$.
+
+\section{\texttt{AlignBase} in \texttt{laser\_align\_node} (5.3)}
+\label{sec:alignbase}
+
+Da action server il nodo resta acceso per tutta la missione. Le modifiche
+rispetto alla sezione~\ref{sec:allineamento}:
+\begin{itemize}
+  \item \textbf{senza goal non pubblica niente}: scrive sullo stesso topic
+        dei comandi di Nav2 (attraverso il ponte), e pubblicando sempre
+        fermerebbe la base guidata da Nav2;
+  \item a fine allineamento chiude il goal invece di chiamare
+        \fn{rclcpp::shutdown}, e aspetta il successivo;
+  \item la distanza $d$ arriva nel goal; a ogni goal la ricerca del muro
+        riparte dal cono davanti alla base;
+  \item se il muro non si vede per 2~s (\texttt{lost\_timeout}) prima di
+        avere un goal, o alla fine, il goal fallisce con \fn{abort} e un
+        messaggio, invece di aspettare per sempre.
+\end{itemize}
+
+\paragraph{Goal nel frame \texttt{odom}.} Il lidar vede solo davanti a s\'e
+ed \`e 0{,}53~m davanti al centro della base. Con il muro vicino, mentre la
+base gira verso il punto goal il muro passa di fianco ed esce dal campo: il
+nodo lo perdeva e si fermava. Ora, quando vede il muro, il nodo calcola goal e
+imbardata della normale nel frame della base, li converte nel frame
+\texttt{odom}, fisso nel mondo, e li salva insieme al centro del muro. Con la
+posa della base $(b_x, b_y, \psi_b)$ da TF
+(\texttt{odom}~$\to$~\texttt{base\_footprint}), $c = \cos\psi_b$,
+$s = \sin\psi_b$:
+\begin{align}
+  \begin{bmatrix} X \\ Y \end{bmatrix} &=
+  \begin{bmatrix} b_x \\ b_y \end{bmatrix} +
+  \begin{bmatrix} c & -s \\ s & c \end{bmatrix}
+  \begin{bmatrix} x \\ y \end{bmatrix}, &
+  \begin{bmatrix} x \\ y \end{bmatrix} &=
+  \begin{bmatrix} c & s \\ -s & c \end{bmatrix}
+  \begin{bmatrix} X - b_x \\ Y - b_y \end{bmatrix},
+\end{align}
+la seconda con la rotazione trasposta, cio\`e inversa. A ogni scansione goal
+e centro del muro tornano nel frame attuale della base: il centro serve da
+riferimento per il seme del segmento, che cos\`i segue anche le rotazioni
+della base. Senza muro in vista la base prosegue verso il goal salvato con
+l'odometria; appena il muro torna visibile il goal si ricalcola dalla
+scansione, quindi la deriva dell'odometria conta solo nei tratti al buio. Il
+successo richiede il muro nella scansione attuale. L'errore di imbardata \`e
+ora una differenza di angoli, $e_\psi = \operatorname{atan2}(\sin\Delta,
+\cos\Delta)$ con $\Delta = \psi_g - \psi_b$, riportata in $(-\pi, \pi]$.
+
+\paragraph{Distanza di sicurezza.} L'impronta della base \`e
+$\pm 0{,}50 \times \pm 0{,}34$~m: girando sul posto gli spigoli descrivono un
+cerchio di raggio $\sqrt{0{,}50^2 + 0{,}34^2} \approx 0{,}60$~m. La base pu\`o
+fermarsi fino a 15~cm prima del punto goal e poi ruota, quindi serve
+$d \ge 0{,}60 + 0{,}15 = 0{,}75$~m: il server rifiuta goal pi\`u vicini, e se
+la faccia scende sotto 0{,}60~m (\texttt{min\_clearance}) ferma la base e
+chiude il goal con \fn{abort}. In una prova con $d = 0{,}70$~m la base aveva
+spinto il muro fino a farlo cadere.
+
+\paragraph{Terza fase: correzione della distanza.} Nella prima missione il
+marker usciva dall'immagine della posa di osservazione: la base si fermava
+fino a 15~cm pi\`u lontana. L'errore lungo la normale, a differenza di quello
+laterale, un uniciclo lo corregge andando dritto. Di fronte al muro
+($|e_\psi| \le 0{,}02$~rad), finch\'e $|d_f - d| > 2$~cm, con $d_f = n\cdot c$
+la distanza della faccia:
+\begin{equation}
+  v = \operatorname{sat}\bigl(K_v\,(d_f - d)\bigr), \qquad
+  \omega = \operatorname{sat}(K_w\,e_\psi).
+\end{equation}
+Se durante il moto l'imbardata supera la tolleranza, la fase di rotazione,
+che viene prima, la ricorregge. Il punto goal \`e sulla normale, quindi
+andando dritti $|g|$ diminuisce e l'isteresi tra le fasi non scatta.
+
+\begin{center}\small
+\begin{tabular}{lll}
+\toprule
+Parametro nuovo & Valore & Significato \\
+\midrule
+\texttt{tolerance\_normal} & 0{,}02~m & distanza della faccia, terza fase \\
+\texttt{min\_clearance} & 0{,}60~m & raggio circoscritto dell'impronta \\
+\texttt{lost\_timeout} & 2~s & muro non visto: il goal fallisce \\
+\texttt{odom\_frame} & \texttt{odom} & frame in cui si salva il goal \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{Limite.} Un muro visto di spigolo, per esempio ruotato di
+$90^\circ$, mostra due facce: i punti formano una L, la segmentazione la
+tiene unita e la retta \`e una via di mezzo. Nell'arena non succede, perch\'e
+la base arriva davanti alla faccia larga; la correzione \`e nel
+capitolo~\ref{ch:sviluppi}.
+
+\section{\texttt{GraspStep} in \texttt{aruco\_grasp\_node} (5.4)}
+\label{sec:graspstep}
+
+Il nodo \`e server di \topic{/arm/grasp\_step} e client di
+\topic{/arm/move\_arm}. Il topic \topic{/arm/vision\_command} e il publisher
+dei goal sono stati tolti: due strade per muovere il braccio dallo stesso
+nodo, una con risultato e una senza, avrebbero creato confusione.
+\begin{itemize}
+  \item \textbf{Controlli dopo l'accettazione.} \fn{handle\_goal} rifiuta
+        solo un comando sconosciuto o un passo gi\`a in corso. Gli altri
+        controlli (marker non visibile, braccio non arrivato, pinza fuori
+        dalla piastra) sono in \fn{run\_step}, che restituisce il motivo del
+        fallimento: il passo si chiude con \fn{abort} e quel messaggio, che il
+        coordinatore riceve.
+  \item \textbf{Client senza attese.} \fn{send\_move} manda il goal con
+        \fn{async\_send\_goal} e tre callback (risposta, feedback, risultato),
+        come nella parte client del tutorial: nessuna blocca l'executor. Il
+        feedback del moto diventa feedback del passo; il risultato del moto
+        chiude il passo.
+  \item \textbf{Fine del passo:} \texttt{approach}, \texttt{grasp},
+        \texttt{lift}, \texttt{place}, \texttt{lower} con il moto;
+        \texttt{attach} quando la pinza pubblica \texttt{attached};
+        \texttt{release} con il moto di risalita dopo lo sgancio.
+  \item \textbf{Muro spostato in \texttt{grasp}:} nuovo avvicinamento, poi il
+        passo finisce con \texttt{success} falso e ``the wall moved''. Chi
+        chiama ripete \texttt{grasp}, che ricontrolla il marker dalla nuova
+        posa.
+  \item \textbf{Annullamento} inoltrato a \texttt{ros2\_kdl\_node}
+        (\fn{async\_cancel\_goal}), accettato solo durante un moto.
+\end{itemize}
+Se il braccio non \`e arrivato, \fn{arrived()} scrive anche a quanti
+millimetri dal goal si trova la pinza.
+
+\section{Il coordinatore della missione (5.5)}
+\label{sec:coordinatore}
+
+\file{scripts/mission\_coordinator.py} eredita la classe di
+\file{blocked\_passage.py} (mappa, controllo nel costmap e navigazione), che
+a sua volta eredita \texttt{BasicNavigator}. Per riusarla, in
+\file{blocked\_passage.py} il ciclo di navigazione \`e diventato il metodo
+\fn{navigate}, che restituisce \texttt{reached}, \texttt{failed} o
+\texttt{blocked}, e il nome del nodo \`e un argomento. Gli script sono
+installati nella stessa cartella, quindi l'\texttt{import} funziona.
+
+\begin{center}
+\begin{tikzpicture}[
+  node distance=4mm,
+  box/.style={draw, rounded corners, align=center, font=\small, minimum width=34mm, minimum height=7mm},
+  arr/.style={-{Stealth}, thick}]
+  \node[box] (n1) {navigazione al goal};
+  \node[box, below=of n1] (n2) {ostacolo nel costmap};
+  \node[box, below=of n2] (n3) {\texttt{AlignBase} (0{,}75~m)};
+  \node[box, below=of n3] (n4) {\texttt{MoveArm} osservazione};
+  \node[box, right=14mm of n4] (n5) {\texttt{GraspStep} $\times$ 7};
+  \node[box, above=of n5] (n6) {\texttt{MoveArm} osservazione};
+  \node[box, above=of n6] (n7) {pulizia dei costmap};
+  \node[box, above=of n7] (n8) {navigazione al goal};
+  \draw[arr] (n1) -- node[left, font=\footnotesize] {bloccato} (n2);
+  \draw[arr] (n2) -- (n3);
+  \draw[arr] (n3) -- (n4);
+  \draw[arr] (n4) -- (n5);
+  \draw[arr] (n5) -- (n6);
+  \draw[arr] (n6) -- (n7);
+  \draw[arr] (n7) -- (n8);
+\end{tikzpicture}
+\end{center}
+
+Ogni passo \`e \fn{run\_action}: invia il goal (\fn{send\_goal\_async}),
+aspetta la risposta e poi il risultato con
+\fn{rclpy.spin\_until\_future\_complete} e un timeout, lo stesso meccanismo
+che \texttt{BasicNavigator} usa per Nav2; se il tempo scade annulla il goal.
+Un passo \`e riuscito solo con stato \texttt{SUCCEEDED} e \texttt{success}
+vero. I timeout sono 60~s per l'allineamento e 30~s per un moto o un passo
+della presa. La missione si ferma al primo errore e scrive in quale fase.
+
+\begin{itemize}
+  \item \textbf{Nuovi tentativi} solo per \texttt{approach} (il marker pu\`o
+        non essere ancora rilevato appena finito il moto) e \texttt{grasp}
+        (muro spostato), fino a 3, con il costrutto \texttt{for \dots\ else}:
+        il ramo \texttt{else} gira se nessun tentativo \`e riuscito.
+  \item \textbf{Braccio all'osservazione prima di ripartire}: dopo
+        \texttt{release} il braccio \`e di lato, sopra il deposito.
+  \item \textbf{Pulizia dei costmap} (\fn{clearAllCostmaps}): il muro tolto
+        vi resta segnato, e Nav2 potrebbe vedere ancora il passaggio chiuso.
+  \item \textbf{Una sequenza, non una macchina a stati}: la missione \`e
+        lineare e si ferma al primo errore. Basiri et al.\ usano SMACH, che
+        servirebbe con rami e recuperi diversi.
+\end{itemize}
+
+\paragraph{Posa di osservazione $(0{,}62;\ 0;\ 0{,}40)$.} La telecamera \`e
+7~cm dietro il punto di presa. Con la faccia a 0{,}75~m, il marker \`e a
+$0{,}75 + 0{,}05 - 0{,}25 = 0{,}55$~m nel frame del braccio (mezzo spessore
+del muro, posizione di \texttt{arm\_base\_link} sulla base): perch\'e la
+telecamera sia sopra il marker, il punto di presa va 7~cm oltre. La posa \`e
+a $\sqrt{0{,}62^2 + 0{,}40^2} \approx 0{,}74$~m dalla base del braccio, sotto
+\texttt{max\_reach}. Con $x = 0{,}55$ il marker era tagliato in cima
+all'immagine.
+
+\section{Il launch unico (5.6)}
+\label{sec:launch-missione}
+
+\file{launch/mission.launch.py}, con la struttura di
+\file{husky\_navigation.launch.py}, include \file{husky\_ur\_kdl.launch.py}
+e, dopo \texttt{nav\_delay} secondi (\texttt{TimerAction}), la navigazione,
+\texttt{laser\_align\_node} e il coordinatore.
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{ll>{\raggedright\arraybackslash}X}
+\toprule
+Argomento & Default & Significato \\
+\midrule
+\texttt{world} & \texttt{arena} & mondo della simulazione \\
+\texttt{rviz} & \texttt{true} & avvia RViz (argomento nuovo anche in \file{husky\_navigation.launch.py}) \\
+\texttt{mission} & \texttt{true} & avvia il coordinatore; \texttt{false}: passi a mano \\
+\texttt{nav\_delay} & 15~s & ritardo della navigazione \\
+\texttt{goal\_x}, \texttt{goal\_y}, \texttt{goal\_yaw} & 6, 0, 0 & goal finale nel frame \texttt{map} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\paragraph{Ritardo.} Gazebo parte in pausa e si avvia dopo l'attivazione dei
+controller e lo sgancio della pinza. Partendo insieme alla simulazione, AMCL
+e i costmap cercherebbero scansioni e trasformate che non esistono ancora. Il
+coordinatore non ha un ritardo suo: aspetta Nav2 e i tre server.
+
+\paragraph{Gruppo con ambito.} Alla prima prova il \texttt{controller\_server}
+creava il controllore di default (DWB) senza parametri: ``No critics defined
+for FollowPath''. In Humble un \texttt{IncludeLaunchDescription} non isola le
+configurazioni: \file{husky\_ur\_kdl.launch.py} dichiara
+\texttt{params\_file} = \file{kdl\_param.yaml}, lo stesso nome dell'argomento
+di \file{husky\_navigation.launch.py}, e un \texttt{DeclareLaunchArgument} usa
+il suo default solo se la configurazione non esiste gi\`a. Nav2 riceveva i
+parametri del braccio. La simulazione \`e ora in un \texttt{GroupAction} con
+\texttt{scoped=True}, che non lascia uscire le configurazioni impostate al suo
+interno, e il file dei parametri di Nav2 \`e passato esplicitamente.
+
+\section{Criteri di successo (5.7)}
+\label{sec:criteri}
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{lXl}
+\toprule
+\textbf{Criterio} & \textbf{Misura} & \textbf{Soglia} \\
+\midrule
+Missione completata & goal raggiunto nella stanza B, quindi muro tolto dalla porta & $\ge$ 9 su 10 \\
+Distanza dopo l'allineamento & $|d_f - 0{,}75|$, dal risultato di \texttt{AlignBase} & $\le$ 2~cm \\
+Imbardata dopo l'allineamento & $|e_\psi|$, dal risultato di \texttt{AlignBase} & $\le$ 0{,}02~rad \\
+Presa al primo tentativo & \texttt{grasp} riuscito senza nuovo avvicinamento & $\ge$ 9 su 10 \\
+Tempo della missione & orologio della simulazione & media e massimo \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+I criteri sono definiti; la misura su prove ripetute \`e ancora da fare. Il
+piano: il coordinatore scrive una riga di misure per missione in un file CSV
+(esito, fase del fallimento, tempi delle fasi, errori dell'allineamento,
+tentativi), il launch si chiude a fine missione (\texttt{on\_exit} con
+\texttt{Shutdown}) e uno script lancia $N$ missioni senza RViz e ne riassume
+i risultati.
+
+\section{Codice pronto per le estensioni (6.0)}
+\label{sec:coesione}
+
+Prima delle estensioni della fase 6 il codice \`e stato riordinato, senza
+cambiarne il comportamento: dopo ogni modifica la missione \`e stata rifatta
+con gli stessi valori nei log. Invece di una libreria propria si usano
+librerie standard di ROS~2.
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{3.6cm}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{3.6cm}}
+\toprule
+\textbf{Dove} & \textbf{Modifica} & \textbf{Serve per} \\
+\midrule
+\texttt{laser\_align\_node} & pose come \texttt{tf2::Transform}: punti dal frame del lidar, goal come posa in \texttt{odom}, cambi di frame come prodotti; imbardata con \fn{tf2::getYaw}; \fn{lookup\_pose} & EKF di \texttt{robot\_localization} (cambia solo chi pubblica \texttt{odom}) \\
+\texttt{aruco\_grasp\_node} & bersaglio come frame KDL; \fn{grasp\_rotation} e \fn{backed\_off}; errori di orientamento come angolo di $R_a^T R_b$; conversioni con \texttt{tf2\_kdl} & muri inclinati \\
+tre server & una funzione per chiudere il goal (\fn{end\_goal}, \fn{finish\_step}, \fn{end\_motion}) con \texttt{enum class Outcome} & nuovi casi di uscita \\
+launch & topic relativi (\texttt{cmd\_vel}, \texttt{scan}, \texttt{wall\_pose}) rimappati & \texttt{twist\_mux}, visione senza marker \\
+coordinatore & \file{config/mission.yaml}; pose del braccio con nome e orientamento (\texttt{observation}, \texttt{travel}); \fn{check\_obstacle} & posa di viaggio che guarda avanti; ambiente sconosciuto \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\paragraph{Pose con \texttt{tf2}.} Con la posa della base $T_{ob}$
+(\texttt{odom}~$\to$~base) un punto passa da un frame all'altro con
+$p_o = T_{ob}\,p_b$ e $p_b = T_{ob}^{-1}\,p_o$, le formule della
+sezione~\ref{sec:alignbase} scritte una volta nella libreria. Il goal portato
+nel frame della base, $T_{ob}^{-1}T_{og}$, ha come origine l'errore di
+posizione e come imbardata l'errore $e_\psi$, gi\`a in $(-\pi, \pi]$.
+
+\paragraph{Presa con i frame.} Con $F = (R, p)$ il frame di presa, ogni posa
+della sequenza \`e $F$ spostato di $h$ lungo l'asse della pinza,
+$(R,\ p - h\,R\hat z)$: con la pinza verso il basso \`e ``$h$ pi\`u in alto'',
+con un muro inclinato \`e l'avvicinamento lungo la normale. L'errore della
+pinza in \texttt{attach} \`e scomposto rispetto all'asse $a = R\hat z$:
+$|e\cdot a|$ lungo l'asse (altezza) e $|e - (e\cdot a)\,a|$ di traverso
+(centratura); l'errore di orientamento \`e l'angolo di $R^T R_{pinza}$, che
+con la piastra orizzontale vale $|\Delta\psi|$.
+
+\paragraph{Pose del braccio con nome.} In \file{mission.yaml} ogni posa ha
+posizione e orientamento come rollio, beccheggio, imbardata; il coordinatore
+calcola il quaternione $q = q_z(\psi)\,q_y(\theta)\,q_x(\varphi)$, la
+convenzione di \fn{setRPY} e degli RPY di KDL. La pinza verso il basso \`e
+$(0, \pi, 0)$, cio\`e $q = (0, 1, 0, 0)$.
+
+\section{Uso}
+
+\begin{lstlisting}[language=bash]
+# missione completa
+ros2 launch husky_ur_navigation mission.launch.py
+# tutti i nodi senza coordinatore, per i passi a mano
+ros2 launch husky_ur_navigation mission.launch.py mission:=false
+ros2 action send_goal --feedback /platform/align_base \
+  husky_ur_interfaces/action/AlignBase "{target_distance: 0.75}"
+ros2 action send_goal /arm/move_arm husky_ur_interfaces/action/MoveArm \
+  "{pose: {position: {x: 0.62, y: 0.0, z: 0.40}, orientation: {x: 0.0, y: 1.0, z: 0.0, w: 0.0}}}"
+ros2 action send_goal --feedback /arm/grasp_step \
+  husky_ur_interfaces/action/GraspStep "{command: approach}"
+\end{lstlisting}

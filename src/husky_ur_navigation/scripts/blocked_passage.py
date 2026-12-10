@@ -5,10 +5,12 @@ The base goes to the goal with Nav2. Two ways to tell that the passage is blocke
 - map: with the saved map, any recovery of Nav2 stops the base, then the global costmap must hold an obstacle that is
   not in the static map;
 - camera: in an unknown environment (SLAM, no static map), as the laser detection of Basiri et al. (Sect. 3.4): a
-  segment of the scan as long as the wall face (laser_align_node, topic /wall_segments), confirmed by the wall seen
-  by the wrist camera (wall_detector_node, topic /wall_detector/far) a short time ago at the same place. It is checked during the whole navigation, so the
-  base stops while it still faces the wall, before Nav2 fails and starts its recoveries. A recovery with the wall
-  seen by the camera close to the base also stops it.
+  segment of the scan as long as the wall face (laser_align_node, topic /wall_segments), confirmed by a wall seen
+  by the wrist camera (wall_detector_node, topic /wall_detector/far) at the same place. It is checked during the whole
+  navigation, so the base stops while it still faces the wall, before Nav2 fails and starts its recoveries. A recovery
+  with a wall seen by the camera a short time ago close to the base also stops it.
+With several walls the node remembers those seen by the camera, in the map frame, and those already set down by the
+arm, which are no longer obstacles to remove.
 When the passage is blocked the node cancels the goal, which stops the base; laser_align_node then brings the base
 in front of the wall.
 """
@@ -54,28 +56,33 @@ class BlockedPassageNavigator(BasicNavigator):
         self.declare_parameter('obstacle_check', 'map')  # map: obstacle not in the static map; camera: wall seen
         self.declare_parameter('map_tolerance', 0.15)    # m, obstacle cells this close to a mapped wall are walls
         self.declare_parameter('min_cells', 3)           # obstacle cells needed to accept an obstacle
-        self.declare_parameter('wall_timeout', 10.0)     # s, a wall seen earlier than this no longer counts
+        self.declare_parameter('wall_timeout', 10.0)     # s, recovery of Nav2: only a wall seen after this counts
         self.declare_parameter('wall_range', 8.0)        # m, largest distance between the base and the wall seen
         self.declare_parameter('match_distance', 0.5)    # m, segment of the scan and wall seen by the camera: the same
-        self.declare_parameter('approach_distance', 1.5)  # m, base centre from the wall before the laser alignment
+        self.declare_parameter('approach_distance', 1.5) # m, base centre from the wall before the laser alignment
+        self.declare_parameter('approach_min_distance', 1.0)  # m, closest waypoint to the wall, if there is no room farther
         self.declare_parameter('face_tolerance', 0.5)    # rad, the base turns towards the wall beyond this angle
+        self.declare_parameter('turn_radius', 0.70)      # m, room needed to turn on the spot (corners of the base: 0.65 m)
 
         self.map = None
         # map_server publishes the map once, transient local: a late subscriber gets it too
         map_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(OccupancyGrid, '/map', self.map_callback, map_qos)
 
-        # Wall seen from afar by the camera: the last message, the time of its image once in the map frame, and the
-        # wall as position and yaw in the map frame with the time it was seen
-        self.wall_msg = None
-        self.wall_stamp = None
-        self.wall = None
+        # Walls seen from afar by the camera: the last message, the time of its image once in the map frame, and the
+        # walls remembered, each as position and yaw in the map frame with the time it was last seen
+        self.walls_msg = None
+        self.walls_stamp = None
+        self.walls = []
+        # Walls set down by the arm: positions in the map frame. Images taken before walls_since are not used
+        self.placed = []
+        self.walls_since = Time(clock_type=self.get_clock().clock_type)
         # Wall that blocks the passage: position and yaw of its normal in the map frame (from the scan when it was
         # found there, else from the camera)
         self.blockage = None
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
-        self.create_subscription(PoseStamped, '/wall_detector/far', self.wall_callback, 10)
+        self.create_subscription(PoseArray, '/wall_detector/far', self.walls_callback, 10)
         # Segments of the last scan as long as the wall face (laser_align_node): the last message, and its segments
         # as position and yaw of the normal in the map frame, with the time of their scan
         self.segments_msg = None
@@ -94,8 +101,8 @@ class BlockedPassageNavigator(BasicNavigator):
         return self.tf_buffer.lookup_transform_full(
             'map', Time(), header.frame_id, Time.from_msg(header.stamp), 'odom')
 
-    def wall_callback(self, msg):
-        self.wall_msg = msg
+    def walls_callback(self, msg):
+        self.walls_msg = msg
 
     def pending_to_map(self, msg, done_stamp, what):
         """Transform to the map frame (to_map) of the last message of a topic, if it is new (stamp not done_stamp);
@@ -114,19 +121,40 @@ class BlockedPassageNavigator(BasicNavigator):
                 self.get_logger().warn(f'{what} skipped: {e}', throttle_duration_sec=2.0)
             return None
 
-    def update_wall(self):
-        """Wall seen by the camera: its position and yaw in the map frame, with the pose of the arm at the time of
-        the image, so they stay valid while the base moves or turns."""
-        transform = self.pending_to_map(self.wall_msg, self.wall_stamp, 'Wall seen by the camera')
+    def update_walls(self):
+        """Walls seen by the camera, in the map frame with the pose of the arm at the time of the image, so they stay
+        valid while the base moves or turns. A wall within match_distance of a remembered one is the same wall, seen
+        again; one within match_distance of a wall set down by the arm is that wall, and is ignored."""
+        transform = self.pending_to_map(self.walls_msg, self.walls_stamp, 'Walls seen by the camera')
         if transform is None:
             return
-        pose = do_transform_pose(self.wall_msg.pose, transform)
-        yaw = yaw_of(pose.orientation)
-        x, y = pose.position.x, pose.position.y
-        if self.wall is None or math.hypot(x - self.wall[0], y - self.wall[1]) > 0.5:
-            self.info(f'Wall seen by the camera at ({x:.2f}, {y:.2f}), yaw {yaw:.2f} rad, in the map frame')
-        self.wall = (x, y, yaw, self.get_clock().now())
-        self.wall_stamp = self.wall_msg.header.stamp
+        self.walls_stamp = self.walls_msg.header.stamp
+        if Time.from_msg(self.walls_stamp) < self.walls_since:
+            return
+        for pose in self.walls_msg.poses:
+            p = do_transform_pose(pose, transform)
+            x, y, yaw = p.position.x, p.position.y, yaw_of(p.orientation)
+            if self.close_to(self.placed, x, y):
+                continue
+            known = self.close_to(self.walls, x, y)
+            if not known:
+                self.info(f'Wall seen by the camera at ({x:.2f}, {y:.2f}), yaw {yaw:.2f} rad, in the map frame')
+            self.walls = [w for w in self.walls if w not in known] + [(x, y, yaw, self.get_clock().now())]
+
+    def close_to(self, places, x, y):
+        """The places (tuples that start with x, y) within match_distance of the point, the closest first."""
+        near = [(math.hypot(p[0] - x, p[1] - y), p) for p in places]
+        near = [n for n in near if n[0] <= self.param('match_distance')]
+        return [p for _, p in sorted(near, key=lambda n: n[0])]
+
+    def wall_placed(self, x, y):
+        """A wall was removed and set down at (x, y), map frame: no longer an obstacle to remove. The walls seen are
+        forgotten: the removed one is not there any more, and while the arm works the camera sees the passage from
+        close up, where parts of the building can look like a wall. The others are seen again from the travel pose."""
+        self.placed.append((x, y))
+        self.walls = []
+        self.blockage = None
+        self.walls_since = self.get_clock().now()
 
     def param(self, name):
         return self.get_parameter(name).value
@@ -157,26 +185,34 @@ class BlockedPassageNavigator(BasicNavigator):
             self.segments.append((p.position.x, p.position.y, yaw_of(p.orientation)))
         self.segments_stamp = msg.header.stamp
 
-    def wall_near(self, base):
-        """True if the camera saw the wall less than wall_timeout seconds ago, within wall_range of the base."""
-        self.update_wall()
-        if self.wall is None or base is None:
-            return False
-        x, y, _, seen = self.wall
-        age = (self.get_clock().now() - seen).nanoseconds / 1e9
-        return age <= self.param('wall_timeout') and math.hypot(x - base[0], y - base[1]) <= self.param('wall_range')
+    def walls_near(self, base):
+        """The walls seen by the camera within wall_range of the base, the closest first."""
+        self.update_walls()
+        if base is None:
+            return []
+        near = [(math.hypot(w[0] - base[0], w[1] - base[1]), w) for w in self.walls]
+        near = [n for n in near if n[0] <= self.param('wall_range')]
+        return [w for _, w in sorted(near, key=lambda n: n[0])]
 
     def wall_in_scan(self, base):
-        """The wall blocking the way, found in the scan and confirmed by the camera: (x, y, yaw of the normal) in the
-        map frame, or None. The camera tells the wall from other objects with a face of the same length (its top is
-        lower than the walls of the building); the scan gives a more precise position and the normal."""
-        if not self.wall_near(base):
-            return None
-        self.update_segments()
-        match = self.param('match_distance')
-        for x, y, yaw in self.segments:
-            if math.hypot(x - self.wall[0], y - self.wall[1]) <= match:
-                return (x, y, yaw)
+        """The closest wall found in the scan and confirmed by the camera: (x, y, yaw of the normal) in the map frame,
+        or None. The camera tells the wall from other objects with a face of the same length (its top is lower than
+        the walls of the building); the scan gives a more precise position and the normal."""
+        walls = self.walls_near(base)
+        if walls:
+            self.update_segments()
+        for wall in walls:
+            segments = self.close_to(self.segments, wall[0], wall[1])
+            if segments:
+                return segments[0]
+        return None
+
+    def wall_just_seen(self, base):
+        """The closest wall seen by the camera less than wall_timeout seconds ago, or None."""
+        now = self.get_clock().now()
+        for wall in self.walls_near(base):
+            if (now - wall[3]).nanoseconds / 1e9 <= self.param('wall_timeout'):
+                return wall[:3]
         return None
 
     def free_in_map(self, x, y):
@@ -203,7 +239,9 @@ class BlockedPassageNavigator(BasicNavigator):
         """Is the blockage due to an obstacle that can be removed? Its position in the map frame, or None.
 
         camera: the wall found when the passage was found blocked (scan or camera).
-        map: centroid of the lethal cells of the global costmap that are free in the static map.
+        map: centroid of the lethal cells of the global costmap that are free in the static map, without those of the
+        walls set down by the arm. With more than one new obstacle in view this is a point between them: the worlds
+        with several walls need obstacle_check camera.
         """
         if self.param('obstacle_check') == 'camera':
             return (self.blockage[0], self.blockage[1]) if self.blockage is not None else None
@@ -221,21 +259,49 @@ class BlockedPassageNavigator(BasicNavigator):
             x = m.origin.position.x + (i + 0.5) * m.resolution
             y = m.origin.position.y + (j + 0.5) * m.resolution
             free = self.free_in_map(x, y)
+            for px, py in self.placed:
+                free &= np.hypot(x - px, y - py) > self.param('match_distance')
             if np.count_nonzero(free) >= min_cells:
                 return float(x[free].mean()), float(y[free].mean())
             time.sleep(0.5)
         return None
 
     def approach_pose(self, obstacle, base):
-        """Pose approach_distance from the wall along its normal, on the side of the base, facing the wall: the base
-        then reaches the face of the wall straight, as through a door (the waypoint near the target of Basiri et al.,
-        from which the laser alignment starts)."""
+        """Pose in front of the wall along its normal, on the side of the base, facing the wall: the base then reaches
+        the face of the wall straight, as through a door (the waypoint near the target of Basiri et al., from which
+        the laser alignment starts). At approach_distance from the wall if the base can turn on the spot there,
+        otherwise closer, down to approach_min_distance: the corners of the base sweep a circle of 0.65 m while it
+        turns, so the map must have no obstacle within turn_radius. With no such place, the one with the
+        most room."""
         normal = (math.cos(self.blockage[2]), math.sin(self.blockage[2]))
         if normal[0] * (base[0] - obstacle[0]) + normal[1] * (base[1] - obstacle[1]) < 0.0:
             normal = (-normal[0], -normal[1])
+        # Occupied cells of the map (SLAM or saved map), not of the global costmap: the recovery of Nav2 that may have
+        # revealed the blockage has just cleared the costmap, and the lidar has not marked it again yet
+        while self.map is None:
+            rclpy.spin_once(self, timeout_sec=0.1)
+        info = self.map.info
+        grid = np.asarray(self.map.data, dtype=np.int8).reshape(info.height, info.width)
+        j, i = np.nonzero(grid >= 65)    # occupied (occupied_thresh of map_saver: 0.65)
+        # Centres of the occupied cells in the map frame
+        x = info.origin.position.x + (i + 0.5) * info.resolution
+        y = info.origin.position.y + (j + 0.5) * info.resolution
+        best = None
         a = self.param('approach_distance')
-        return self.make_pose(obstacle[0] + a * normal[0], obstacle[1] + a * normal[1],
-                              math.atan2(-normal[1], -normal[0]))
+        while a >= self.param('approach_min_distance') - 1e-6:
+            px, py = obstacle[0] + a * normal[0], obstacle[1] + a * normal[1]
+            room = float(np.hypot(x - px, y - py).min()) if x.size else math.inf
+            if best is None or room > best[2]:
+                best = (px, py, room, a)
+            if room >= self.param('turn_radius'):
+                break
+            a -= 0.05
+        px, py, room, a = best
+        if room < self.param('turn_radius'):
+            self.warn(f'No room to turn in front of the wall: waypoint with {room:.2f} m to the closest obstacle')
+        self.info(f'Waypoint {a:.2f} m in front of the wall, {room:.2f} m from the closest obstacle')
+        return self.make_pose(px, py, math.atan2(-normal[1], -normal[0]))
+
 
     def face(self, point):
         """Turns the base on the spot towards point (map frame) with the Spin behavior of Nav2: the lidar sees only
@@ -262,9 +328,10 @@ class BlockedPassageNavigator(BasicNavigator):
         return self.wait_task()
 
     def wait_task(self):
-        """Waits for the end of the Nav2 task being executed (goal, spin, cancel). True if it succeeded."""
+        """Waits for the end of the Nav2 task being executed (goal, spin, cancel), remembering the walls seen in the
+        meantime. True if it succeeded."""
         while not self.isTaskComplete():
-            self.getFeedback()
+            self.update_walls()
         return self.getResult() == TaskResult.SUCCEEDED
 
     def go_to(self, pose):
@@ -307,10 +374,16 @@ class BlockedPassageNavigator(BasicNavigator):
                 if not camera:
                     self.stop_navigation()     # obstacle checked afterwards in the global costmap (check_obstacle)
                     return 'blocked', base
-                if self.wall_near(base):
+                wall = self.wall_just_seen(base)
+                if wall is not None:
                     self.stop_navigation()
-                    self.blockage = self.wall[:3]
-                    self.info('Nav2 started a recovery with the wall seen by the camera close: goal canceled')
+                    # The camera alone may get the yaw of a wall seen in part wrong by 90 degrees (e.g. during the
+                    # initial scan): a segment of the scan at the same place gives the position and the normal
+                    self.update_segments()
+                    segments = self.close_to(self.segments, wall[0], wall[1])
+                    self.blockage = segments[0] if segments else wall
+                    self.info('Nav2 started a recovery with the wall seen by the camera close: goal canceled'
+                              + (' (wall found in the scan)' if segments else ''))
                     return 'blocked', base
         if self.getResult() == TaskResult.SUCCEEDED:
             return 'reached', base

@@ -8,4 +8,9 @@ install(
   DESTINATION share/${PROJECT_NAME}
 )
 
+install(
+  PROGRAMS scripts/magnet_gripper.py scripts/start_simulation.py
+  DESTINATION lib/${PROJECT_NAME}
+)
+
 ament_package()

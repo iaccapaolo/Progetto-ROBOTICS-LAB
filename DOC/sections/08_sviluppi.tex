@@ -1,0 +1,153 @@
+\chapter{Sviluppi previsti}
+\label{ch:sviluppi}
+
+Questo capitolo descrive ci\`o che resta della fase 5 e le estensioni della
+fase 6; le scelte potranno cambiare durante lo sviluppo.
+
+\section{Fase 5: misura dei criteri di successo}
+
+I criteri sono nella sezione~\ref{sec:criteri}. Restano da aggiungere il file
+dei risultati (una riga CSV per missione scritta dal coordinatore, anche
+dopo un fallimento), la chiusura del launch a fine missione e lo script che
+lancia $N$ missioni senza RViz e ne riassume esito, tempi, errori
+dell'allineamento e tentativi della presa.
+
+\section{Estensioni e miglioramenti}
+\label{sec:estensioni}
+
+\paragraph{Localizzazione con \texttt{robot\_localization}.} Come in Basiri
+et al., che fondono con un EKF odometria delle ruote, GPS e IMU (citando
+l'articolo di \texttt{robot\_localization}): qui, al chiuso e senza GPS,
+odometria delle ruote e giroscopio di un'IMU simulata, con l'EKF che pubblica
+\texttt{odom}~$\to$~\texttt{base\_link} al posto del controllore delle ruote.
+
+\paragraph{Navigazione in un ambiente sconosciuto.} Oggi Nav2 usa la mappa
+salvata dell'arena. Per raggiungere il goal in un ambiente mai visto serve
+costruire la mappa durante la navigazione (SLAM in modalit\`a localizzazione e
+mappatura insieme, con Nav2 sulla mappa che cresce) o una navigazione basata
+sulla visione; il passaggio bloccato andrebbe allora riconosciuto senza il
+confronto con una mappa statica.
+
+\paragraph{Riconoscimento del muro senza marker.} Come in Basiri et al.: la
+telecamera guarda il muro dall'alto, la profondit\`a separa il muro dal
+pavimento, la piastra di presa si isola per colore e un rettangolo adattato ai
+suoi bordi ne d\`a centro e orientamento.
+
+\paragraph{Allineamento con il muro visto di spigolo.} Con il muro ruotato di
+$90^\circ$ la scansione contiene due facce a L e la retta \`e sbagliata.
+Prima della retta, il segmento si divide nel punto pi\`u lontano dalla corda
+tra i suoi estremi, se dista pi\`u di qualche centimetro (passo \emph{split}
+del metodo \emph{split-and-merge}, Nguyen et al.\ 2005), e si tiene il pezzo
+pi\`u lungo.
+
+\paragraph{Moti del braccio.} Durata di ogni moto calcolata dalla sua
+lunghezza e da una velocit\`a massima, $T = \max(L/v_{max},\,
+\theta/\omega_{max}) + t_a$, invece di una durata fissa, con il passo di
+integrazione fissato a 2~ms; fase di assestamento a fine moto, con il
+risultato di \texttt{MoveArm} inviato quando l'errore misurato \`e sotto una
+soglia.
+
+\paragraph{Pi\`u muri e deposito.} Un \texttt{DetachableJoint} per muro e
+\texttt{aruco\_ros marker\_publisher}, che riconosce pi\`u marker nella stessa
+immagine, al posto di \texttt{single}; trasporto del muro con la base fino a
+una zona di deposito.
+
+\paragraph{Verifica della presa.} I controlli prima dell'\texttt{attach} sono
+geometrici, sulla posa misurata della pinza (sezione~\ref{sec:attach}): non
+verificano il contatto. Due miglioramenti:
+\begin{itemize}
+  \item \emph{rilevazione del contatto}: un sensore di contatto di Gazebo
+        sulla piastra della pinza, che pubblica le collisioni con il link del
+        muro (da configurare tenendo conto della fusione dei link fissi in
+        \texttt{arm\_wrist\_3\_link}), oppure la coppia esterna stimata come
+        differenza tra le coppie applicate e quelle del modello,
+        $\hat\tau_{ext} = \tau - \hat M\ddot q - \hat C\dot q - \hat g$, che
+        cresce quando la pinza preme sul muro;
+  \item \emph{verifica dopo il sollevamento}: dopo pochi centimetri, controllo
+        che il muro sia salito con la pinza, dalle coppie di gravit\`a (come su
+        un robot reale, che le vede crescere del peso del muro) o dalla
+        telecamera di profondit\`a; se fallisce, sgancio, risalita e nuovo
+        tentativo. Il numero di tentativi diventa una grandezza dei criteri di
+        successo.
+\end{itemize}
+
+\paragraph{Muri inclinati o stesi.} Il nodo di presa vale per un muro dritto
+su pavimento piano: usa solo l'imbardata del marker e si avvicina lungo la
+verticale. Per un muro su una rampa servono la posa completa del marker, con
+goal $R_{marker}R_y(\pi)$ e avvicinamento lungo la normale $n$ del marker,
+$p + h\,n$, e un filtro su pi\`u rilevamenti, perch\'e l'errore di circa
+$1^\circ$ su rollio e beccheggio entra nel goal. Per un muro steso servono un
+marker per faccia e il baricentro del carico calcolato per la faccia presa.
+Il modello del carico non dipende invece dall'inclinazione: \`e espresso nel
+frame della pinza.
+
+\paragraph{Muri che si muovono.} Oggi il muro \`e ricontrollato prima della
+discesa, che resta ad anello aperto. Per seguirlo durante il moto serve un
+controllo visivo (\emph{position-based visual servoing}): il bersaglio
+aggiornato a ogni rilevamento e il punto finale della traiettoria spostato in
+corsa, invece di rifiutare i goal durante il moto, con una telecamera che veda
+fino al contatto.
+
+\paragraph{Stima della posa.} Filtro (media o filtro di Kalman) su pi\`u
+rilevamenti a braccio fermo, e scarto delle stime con errore di
+riproiezione alto.
+
+\paragraph{Carico non noto.} Il carico nel modello dinamico presuppone un
+oggetto noto, descritto nel file del mondo. Per oggetti sconosciuti si
+potrebbero stimare massa e baricentro dalle coppie misurate a braccio fermo
+dopo l'aggancio (identificazione del carico) o usare un controllo
+adattativo.
+
+\paragraph{Valutazione della localizzazione.} Prove misurate sulla verit\`a
+di Gazebo: rotazione sul posto a pi\`u velocit\`a, moltiplicatore non tarato
+(1{,}875, per mostrare che con l'EKF la taratura a mano non serve), percorso
+chiuso nella stanza A, missione completa. Uno script legge le registrazioni
+\texttt{ros2 bag}, allinea l'odometria alla prima posa vera (deriva) e AMCL
+all'intera traiettoria vera (rototraslazione ai minimi quadrati), e calcola
+errori di posizione e di imbardata nel tempo.
+
+\paragraph{Robot su una rampa.} Tutto il sistema suppone il robot in piano.
+Con un piano inclinato di $10$--$15^\circ$ nell'arena e il muro sopra:
+\begin{itemize}
+  \item \emph{EKF in 3D}: \texttt{two\_d\_mode: false}, rollio e beccheggio
+        assoluti dall'IMU (osservabili dalla gravit\`a, a differenza
+        dell'imbardata) e tutte le velocit\`a angolari;
+  \item \emph{gravit\`a nel modello del braccio}: \texttt{KDLRobot} usa
+        $g = (0, 0, -9{,}81)$ fisso nel frame \texttt{arm\_base\_link}; con la
+        base inclinata la gravit\`a in quel frame \`e
+        $g_{braccio} = R_b^T (0, 0, -9{,}81)^T$, con $R_b$ l'orientamento
+        misurato della base, e la compensazione di \fn{idCntr} va calcolata
+        con questo vettore;
+  \item \emph{presa con l'orientamento completo}:
+        \fn{grasp\_rotation} $= R_{muro} R_y(\pi)$ e avvicinamento lungo la
+        normale della piastra, gi\`a predisposti nella fase 6.0;
+  \item errori misurati sulla verit\`a di Gazebo.
+\end{itemize}
+Limite: la navigazione su terreno non piano richiederebbe un lidar 3D
+(separazione del terreno, mappe di elevazione, SLAM 3D), perch\'e il piano di
+scansione del lidar 2D si inclina con la base.
+
+\paragraph{Localizzazione GPS all'aperto.} Come in Basiri et al.: doppio EKF
+(locale in \texttt{odom}, globale in \texttt{map}) con
+\texttt{navsat\_transform\_node} al posto di AMCL, in un mondo all'aperto con
+coordinate geografiche. Non nell'arena al chiuso, dove il segnale GPS non
+arriva.
+
+\paragraph{Lidar.} Un lidar di $270$--$360^\circ$ renderebbe pi\`u robusti
+SLAM e AMCL, e vedrebbe il muro anche di fianco alla base durante
+l'allineamento.
+
+\paragraph{Allineamento pi\`u preciso.} Dalla fase 5 la distanza lungo la
+normale \`e corretta entro 2~cm, ma l'errore laterale resta entro 15~cm. Un controllo
+dell'uniciclo verso una posa (parcheggio, con manovre avanti e indietro)
+ridurrebbe anche l'errore laterale; un filtro sulla retta del muro,
+o l'esclusione dei punti della faccia corta, ne migliorerebbe la stima quando
+il muro \`e visto di sbieco.
+
+\paragraph{Pi\`u ostacoli e comandi della base.} Un raggruppamento delle celle
+fuori mappa separerebbe pi\`u ostacoli, scegliendo quello sul percorso, e la
+sua posizione andrebbe passata a \texttt{laser\_align\_node}, che oggi prende
+il punto pi\`u vicino davanti alla base.
+\texttt{twist\_mux} sceglierebbe con priorit\`a tra le sorgenti di comando
+della base (tastiera, Nav2, allineamento), al posto del ponte.
+

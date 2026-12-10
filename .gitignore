@@ -3,3 +3,11 @@ __pycache__/
 build/
 install/
 log/
+
+# LaTeX build by-products of the documentation (DOC/)
+*.aux
+*.fdb_latexmk
+*.fls
+*.out
+*.toc
+DOC/**/*.log

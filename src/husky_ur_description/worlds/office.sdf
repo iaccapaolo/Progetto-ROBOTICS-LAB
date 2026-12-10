@@ -4,8 +4,8 @@
      The movable wall closes the door of room C. -->
 <sdf version="1.6">
   <world name="office">
-    <physics name="1ms" type="ignored">
-      <max_step_size>0.001</max_step_size>
+    <physics name="2ms" type="ignored">
+      <max_step_size>0.002</max_step_size>  <!-- lighter simulation: was 1 ms; one step per control period (500 Hz) -->
       <real_time_factor>1.0</real_time_factor>
     </physics>
     <plugin
@@ -100,11 +100,17 @@
       </link>
     </model>
 
-    <!-- Wall to remove, without marker (found from the depth image), in door C, turned by 20 degrees with respect
-         to the door (pi/2 + 0.35) -->
+    <!-- Walls to remove, without marker (found from the depth image), turned with respect to the doors (pi/2): the
+         gaps at their sides are too narrow for the base. wall_1 in door A, on the way out of the room of the robot,
+         by -15 degrees; wall_2 in door C, by 20 degrees -->
     <include>
       <uri>model://wall_plain</uri>
-      <name>wall</name>
+      <name>wall_1</name>
+      <pose>1.2 2.0 0.175 0 0 1.31</pose>
+    </include>
+    <include>
+      <uri>model://wall_plain</uri>
+      <name>wall_2</name>
       <pose>7.0 2.0 0.175 0 0 1.92</pose>
     </include>
 

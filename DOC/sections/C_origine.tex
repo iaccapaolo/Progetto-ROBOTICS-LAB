@@ -1,0 +1,62 @@
+\chapter{Origine del codice}
+\label{app:origine}
+
+Da dove viene ogni file del repository. \textbf{Corso}: un repository del
+corso (RoboticsLab2026). \textbf{Libreria}: un pacchetto esterno di ROS o di
+Gazebo. \textbf{Nuovo}: scritto per il progetto con l'aiuto dell'assistente AI
+(sezione ``Uso di strumenti AI''). \textbf{Idea}: un metodo preso da un
+pacchetto o da un articolo, senza copiarne il codice.
+
+{\small
+\begin{longtable}{>{\raggedright\arraybackslash}p{4.4cm}>{\raggedright\arraybackslash}p{2.5cm}>{\raggedright\arraybackslash}p{7.4cm}}
+\toprule
+\textbf{File} & \textbf{Origine} & \textbf{Note} \\
+\midrule
+\endhead
+\multicolumn{3}{l}{\textbf{Ambiente}} \\
+\file{docker\_scripts/Dockerfile} & Corso (\texttt{ros2\_docker\_scripts}) & aggiunti le dipendenze del progetto e il prompt colorato \\
+\file{docker\_build\_image.sh} & Corso & invariato \\
+\file{docker\_run\_container.sh} & Corso & opzioni GPU, comando come argomento aggiuntivo, \texttt{TERM} \\
+\file{docker\_connect.sh} & Corso & \texttt{TERM} per il prompt colorato \\
+\file{start.sh}, \file{connect.sh} & Nuovo & involucri degli script del corso \\
+\midrule
+\multicolumn{3}{l}{\textbf{\texttt{husky\_ur\_description}}} \\
+\file{urdf/husky\_ur.urdf.xacro} & Nuovo, con macro di Libreria & include \texttt{a200} (Clearpath, \texttt{clearpath\_platform\_description}) e \texttt{ur\_robot} (Universal Robots, \texttt{ur\_description}) \\
+\file{urdf/arm.ros2\_control.xacro} & Nuovo & blocco \texttt{ros2\_control} del braccio, al posto di quello generato dalla macro UR \\
+\file{urdf/sensors.urdf.xacro} & Nuovo & sistema \texttt{Sensors} caricato come nell'esempio \texttt{iiwa} del corso; IMU nella forma di \texttt{microstrain\_imu} (Clearpath), rumore dell'esempio IMU di Gazebo \\
+\file{urdf/gripper.urdf.xacro} & Nuovo, da esempio di Libreria & \texttt{DetachableJoint} come nell'esempio \file{detachable\_joint.sdf} di Gazebo \\
+\file{config/localization.yaml} & Libreria & da \file{localization.yaml} di \texttt{clearpath\_control} per l'A200; $\omega_z$ dell'IMU come in \texttt{clearpath\_generator\_common}; solo le velocit\`a delle ruote \\
+\file{config/controllers.yaml} & Libreria + Corso & parametri della base da \texttt{clearpath\_control} (moltiplicatore tarato); controller del braccio scritto all'inizio sul modello di \file{iiwa\_controllers.yaml} \\
+\file{launch/gazebo.launch.py} & Corso (\texttt{ros2\_sensors\_and\_actuators}) & struttura di \file{iiwa.launch.py}; percorso delle risorse come \texttt{clearpath\_gz}; avvio in pausa, sgancio della pinza, argomento \texttt{world} nuovi \\
+\file{worlds/wall.sdf}, \file{arena.sdf}, \file{office.sdf} & Libreria & dal mondo \file{empty.sdf} di Gazebo Fortress; muro, stanze e corridoio nuovi \\
+\file{models/wall/} & Nuovo + Corso & modello nella forma di \texttt{arucotag} del corso; texture \file{aruco-201.png} da \texttt{arucotag} (\texttt{ros2\_iiwa}) \\
+\midrule
+\multicolumn{3}{l}{\textbf{\texttt{husky\_ur\_control}}} \\
+\file{include/*.h}, \file{kdl\_robot.cpp}, \file{kdl\_control.cpp}, \file{kdl\_planner.cpp} & Corso (\texttt{ros2\_kdl\_package}) & controllo e planner invariati; \texttt{KDLRobot}: catena tra link per nome, dimensioni dei Jacobiani, \texttt{setPayload} \\
+\file{src/ros2\_kdl\_node.cpp} & Corso (\texttt{ros2\_kdl\_package}) & modifiche nel capitolo~\ref{ch:controllo} e nell'appendice~\ref{app:uso} \\
+\file{src/wall\_detector\_node.cpp} & Nuovo, su schema del Corso & struttura dei nodi di \texttt{ros2\_package}; elaborazione con le funzioni di PCL \\
+\file{src/aruco\_grasp\_node.cpp} & Nuovo & nello stile del nodo del corso; server e client delle action dal tutorial di ROS~2 \\
+\file{launch/husky\_ur\_kdl.launch.py} & Corso (\texttt{ros2\_kdl\_package}) & da \file{iiwa\_kdl.launch.py}; parametri di \texttt{aruco\_ros} dal suo \file{single.launch.py} (Libreria, come in \texttt{ros2\_vision}); \texttt{payload\_from\_sdf} nuova \\
+\file{config/kdl\_param.yaml}, \file{CMakeLists.txt}, \file{package.xml} & Corso (\texttt{ros2\_kdl\_package}) & stessa struttura; parametri e dipendenze nuovi \\
+\midrule
+\multicolumn{3}{l}{\textbf{\texttt{husky\_ur\_interfaces}}} \\
+\file{package.xml}, \file{CMakeLists.txt} & Corso (\texttt{ros2\_package\_interfaces}) & stessa struttura; file \file{.action} e \texttt{action\_msgs} \\
+\file{action/*.action} & Nuovo, da Libreria & forma del tutorial di ROS~2 ``Creating an action'' \\
+\midrule
+\multicolumn{3}{l}{\textbf{\texttt{husky\_ur\_navigation}}} \\
+\file{config/slam.yaml} & Corso (\texttt{ros2\_fra2mo}) & frame e topic dell'Husky, \texttt{HuberLoss}, \texttt{minimum\_travel} 0{,}2 \\
+\file{config/navigation.yaml} & Corso (\texttt{ros2\_fra2mo}) & frame e topic dell'Husky, impronta, inflazione, rotazioni lente, tolleranze \\
+\file{launch/husky\_slam.launch.py} & Corso (\texttt{ros2\_fra2mo}) & da \file{fra2mo\_slam.launch.py}; nodo sincrono, argomento \texttt{world} e rimozione del muro nuovi \\
+\file{launch/husky\_navigation.launch.py} & Corso (\texttt{ros2\_fra2mo}) & da \file{fra2mo\_navigation.launch.py} (mappa salvata) e \file{fra2mo\_explore.launch.py} (SLAM e Nav2); mappa dell'arena, ponte e scelta \texttt{use\_slam} nuovi \\
+\file{rviz/slam\_view.rviz}, \file{navigation.rviz} & Corso (\texttt{ros2\_fra2mo}) & topic della scansione dell'Husky \\
+\file{maps/arena.pgm}, \file{arena.yaml} & Generato & costruita con \texttt{slam\_toolbox}, salvata con \texttt{map\_saver\_cli} \\
+\file{scripts/cmd\_vel\_relay.py} & Nuovo & publisher e subscriber \texttt{rclpy} standard \\
+\file{scripts/blocked\_passage.py} & Corso (\texttt{ros2\_fra2mo}) & da \file{reach\_goal.py} (esempio di \texttt{nav2\_simple\_commander}, Samsung Research America); rilevamento del blocco e verifica dell'ostacolo nel costmap nuovi \\
+\file{src/laser\_align\_node.cpp} & Nuovo, su schema del Corso & struttura di publisher e subscriber di \texttt{ros2\_package}; segmentazione \emph{jump distance} di \texttt{laser\_segmentation} (Idea); retta con i minimi quadrati totali (metodo standard); allineamento da Basiri et al. (Idea); action server dal tutorial di ROS~2 \\
+\file{scripts/mission\_coordinator.py} & Nuovo, su codice del Corso & eredita da \file{blocked\_passage.py} (\file{reach\_goal.py}); client delle action dal tutorial di ROS~2 (Python) \\
+\file{config/mission.yaml} & Nuovo & nella forma dei file di parametri del corso \\
+\file{launch/mission.launch.py} & Corso (\texttt{ros2\_fra2mo}) & struttura di \file{fra2mo\_navigation.launch.py}; gruppo con ambito, ritardo e condizioni del pacchetto \texttt{launch} \\
+\file{CMakeLists.txt}, \file{package.xml} & Corso & nella forma di \texttt{ros2\_fra2mo} e \texttt{ros2\_package} \\
+\bottomrule
+\end{longtable}
+}

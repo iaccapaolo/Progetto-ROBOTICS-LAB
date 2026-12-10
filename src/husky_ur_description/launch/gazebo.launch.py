@@ -1,9 +1,10 @@
 import os
+import xml.etree.ElementTree as ET
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import (DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription,
-                            RegisterEventHandler, SetEnvironmentVariable, TimerAction)
+from launch.actions import (DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction, RegisterEventHandler,
+                            SetEnvironmentVariable)
 from launch.event_handlers import OnProcessExit
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import Command, LaunchConfiguration, PathJoinSubstitution
@@ -12,6 +13,10 @@ from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 
 
+def walls_of(world_file):
+    """Names of the walls to remove in a world: the included models called wall_1, wall_2, ..."""
+    names = [include.findtext('name', '') for include in ET.parse(world_file).getroot().iter('include')]
+    return [name for name in names if name.startswith('wall_')]
 
 
 def generate_launch_description():
@@ -21,18 +26,27 @@ def generate_launch_description():
         # World file worlds/<world>.sdf; the world inside the file has the same name
         DeclareLaunchArgument('world', default_value='arena',
                               description='World: arena (navigation) or wall (arm only)'),
-        # No '-r': Gazebo starts paused, it is started below once the controllers are ready
+        # No '-r': Gazebo starts paused, start_simulation.py starts it once the controllers are ready
         DeclareLaunchArgument('gz_args',
                               default_value=['-v 1 ', PathJoinSubstitution(
                                   [pkg_share, 'worlds', [LaunchConfiguration('world'), '.sdf']])],
                               description='Arguments for gz_sim'),
     ]
+    # The gripper has one joint for each wall of the world: the actions that depend on the world are created when
+    # its name is known (OpaqueFunction)
+    return LaunchDescription(declared_arguments + [OpaqueFunction(function=launch_setup, args=[pkg_share])])
+
+
+def launch_setup(context, pkg_share):
+
+    world = LaunchConfiguration('world').perform(context)
+    walls = walls_of(os.path.join(pkg_share, 'worlds', world + '.sdf'))
 
     xacro_file = os.path.join(pkg_share, 'urdf', 'husky_ur.urdf.xacro')
     
     # value_type=str: the xacro output is passed as a plain string, not parsed as YAML
     robot_description = {
-        'robot_description': ParameterValue(Command(['xacro ', xacro_file]), value_type=str)
+        'robot_description': ParameterValue(Command(['xacro ', xacro_file, ' walls:="', ' '.join(walls), '"']), value_type=str)
     }
 
     # The Clearpath meshes use package:// URIs: Gazebo finds them only if every
@@ -84,16 +98,30 @@ def generate_launch_description():
             '/arm/camera/image@sensor_msgs/msg/Image[ignition.msgs.Image',
             '/arm/camera/depth_image@sensor_msgs/msg/Image[ignition.msgs.Image',
             '/arm/camera/camera_info@sensor_msgs/msg/CameraInfo[ignition.msgs.CameraInfo',
-            # Gripper: attach and detach requests ROS -> Gazebo (']'), joint state Gazebo -> ROS ('[')
-            '/arm/gripper/attach@std_msgs/msg/Empty]ignition.msgs.Empty',
-            '/arm/gripper/detach@std_msgs/msg/Empty]ignition.msgs.Empty',
-            '/arm/gripper/state@std_msgs/msg/String[ignition.msgs.StringMsg',
             '/platform/imu@sensor_msgs/msg/Imu[ignition.msgs.IMU',
             '/platform/ground_truth@nav_msgs/msg/Odometry[ignition.msgs.Odometry',
         ],
         output='screen',
     )
 
+    # Gripper: for each wall, attach and detach requests ROS -> Gazebo (']'), joint state and true pose of the wall
+    # Gazebo -> ROS ('['); magnet_gripper.py chooses the wall under the gripper
+    gripper_bridge = Node(
+        package='ros_gz_bridge',
+        executable='parameter_bridge',
+        arguments=[topic for wall in walls for topic in (
+            f'/arm/gripper/{wall}/attach@std_msgs/msg/Empty]ignition.msgs.Empty',
+            f'/arm/gripper/{wall}/detach@std_msgs/msg/Empty]ignition.msgs.Empty',
+            f'/arm/gripper/{wall}/state@std_msgs/msg/String[ignition.msgs.StringMsg',
+            f'/model/{wall}/pose@geometry_msgs/msg/Pose[ignition.msgs.Pose')],
+        output='screen',
+    )
+    magnet_gripper = Node(
+        package='husky_ur_description',
+        executable='magnet_gripper.py',
+        parameters=[{'use_sim_time': True, 'walls': walls}],
+        output='screen',
+    )
 
     # EKF of robot_localization (as localization.launch.py of clearpath_control): wheel odometry and IMU gyroscope,
     # publishes odom -> base_link in place of the wheel controller
@@ -108,55 +136,27 @@ def generate_launch_description():
     
 
 
-    # The simulation is paused: activation waits for the first simulation step,
-    # so the spawners get a longer switch timeout
-    def spawner(controller):
-        return Node(
-            package='controller_manager',
-            executable='spawner',
-            arguments=[controller, '--controller-manager', '/controller_manager',
-                       '--switch-timeout', '20', '--service-call-timeout', '30'],
-        )
-
-
-    # The DetachableJoint attaches the wall as soon as the robot is spawned:
-    # detach it while the simulation is still paused, so it is never attached while running
-    detach_gripper = ExecuteProcess(
-        cmd=['ign', 'topic', '-t', '/arm/gripper/detach',
-             '-m', 'ignition.msgs.Empty', '-p', ' '],
+    # Once the robot is in Gazebo: controllers configured, walls detached from the gripper, then the simulation starts
+    start_simulation = Node(
+        package='husky_ur_description',
+        executable='start_simulation.py',
+        parameters=[{'world': world, 'walls': walls,
+                     'controllers': ['joint_state_broadcaster', 'platform_velocity_controller',
+                                     'arm_effort_controller']}],
         output='screen',
     )
+    start_after_spawn = RegisterEventHandler(
+        event_handler=OnProcessExit(target_action=gz_spawn_entity, on_exit=[start_simulation]))
 
-    
-    # Start the simulation
-    unpause_simulation = ExecuteProcess(
-        cmd=['ign', 'service', '-s', ['/world/', LaunchConfiguration('world'), '/control'],
-             '--reqtype', 'ignition.msgs.WorldControl',
-             '--reptype', 'ignition.msgs.Boolean',
-             '--timeout', '3000', '--req', 'pause: false'],
-        output='screen',
-    )
-
-    # After the spawn: controllers; 4 s later the gripper is detached, 5 s later the simulation starts
-    delay_controllers = RegisterEventHandler(
-        event_handler=OnProcessExit(
-            target_action=gz_spawn_entity,
-            on_exit=[spawner('joint_state_broadcaster'),
-                     spawner('platform_velocity_controller'),
-                     spawner('arm_effort_controller'),
-                     TimerAction(period=4.0, actions=[detach_gripper]),
-                     TimerAction(period=5.0, actions=[unpause_simulation])],
-        )
-    )
-
-
-    return LaunchDescription(declared_arguments + [
+    return [
         gz_resource_path,
         robot_state_publisher_node,
         gazebo_ignition,
         gz_spawn_entity,
         clock_bridge,
         sensors_bridge,
+        gripper_bridge,
+        magnet_gripper,
         ekf_node,
-        delay_controllers,
-    ])
+        start_after_spawn,
+    ]

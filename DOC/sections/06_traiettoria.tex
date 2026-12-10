@@ -1,0 +1,256 @@
+\chapter{Traiettoria cartesiana (fase 2c)}
+\label{ch:traiettoria}
+
+Nella fase 2c la flangia del braccio si muove in linea retta dalla posa
+iniziale a un punto assegnato. Questo capitolo descrive la fase 2c; dalla
+fase 2d la punta della catena \`e la pinza, i goal arrivano da un topic e
+l'orientamento \`e controllato (capitolo~\ref{ch:presa}). Il calcolo \`e quello del ramo \texttt{effort}
+di \texttt{ros2\_kdl\_node} completato (capitolo~\ref{ch:controllo}), eseguito
+a ogni messaggio \texttt{joint\_states} in tre stadi:
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  node distance=1.2cm,
+  box/.style={draw, rounded corners, minimum width=3.0cm, minimum height=1.0cm, align=center, font=\small},
+  arr/.style={-{Latex}, thick},
+  lbl/.style={font=\scriptsize, align=center}]
+  \node[box, fill=green!8] (pl) {Planner\\\texttt{linear\_traj\_*}};
+  \node[box, fill=yellow!12, right=of pl] (clik) {CLIK\\(ramo \texttt{velocity})};
+  \node[box, fill=blue!8, right=of clik] (id) {\texttt{idCntr}};
+  \node[box, fill=orange!12, right=of id] (arm) {braccio\\(Gazebo)};
+  \draw[arr] (pl) -- node[lbl, above]{$p_d,\ \dot p_d$} (clik);
+  \draw[arr] (clik) -- node[lbl, above]{$q_d,\ \dot q_d,\ \ddot q_d$} (id);
+  \draw[arr] (id) -- node[lbl, above]{$\tau$} (arm);
+  \draw[arr] (arm.south) -- ++(0,-0.6) -| node[lbl, below, pos=0.25]{$q,\ \dot q$} (id.south);
+  \draw[arr] (arm.south) -- ++(0,-0.6) -| (clik.south);
+\end{tikzpicture}
+\caption{Dalla retta cartesiana alle coppie ai giunti. La misura $q$ entra sia
+nella CLIK sia nella dinamica inversa.}
+\end{figure}
+
+\section{Punto finale e avvio del moto}
+
+Come nel nodo del corso, il punto finale \`e dato dai parametri
+\texttt{end\_position\_x/y/z} di \file{config/kdl\_param.yaml}, nel frame
+\texttt{arm\_base\_link} ($x$ in avanti, $z$ in alto). La retta parte dalla
+posizione della flangia misurata all'avvio del nodo; l'originale aggiunge un
+offset di 10~cm in $z$, tolto perch\'e farebbe saltare il riferimento al
+primo passo (MOD~5). L'orientamento resta quello iniziale.
+
+Il moto parte da solo, dopo un'attesa \texttt{start\_delay} $= 2$~s
+(sezione~\ref{sec:delay}); dalla fase 4 solo con \texttt{initial\_motion: true}
+(sezione~\ref{sec:braccio-nav}). Le rette successive, a nodo avviato, arrivano dalla
+fase 2d sul topic \topic{/arm/goal\_pose} (sezione~\ref{sec:goal}).
+
+\section{Planner: retta con profilo trapezoidale o cubico}
+
+Si usa \texttt{KDLPlanner} del corso, senza modifiche. Con $p_i$ e $p_f$ punti
+iniziale e finale, la posizione desiderata \`e
+\begin{equation}
+  p_d(t) = p_i + s(t)\,(p_f - p_i), \qquad
+  \dot p_d = \dot s\,(p_f - p_i), \qquad
+  \ddot p_d = \ddot s\,(p_f - p_i),
+\end{equation}
+dove l'ascissa curvilinea normalizzata $s \in [0,1]$ ha durata totale $T$. Il
+profilo si sceglie con l'argomento \texttt{s\_type} del launch.
+
+\paragraph{Trapezoidale} (\texttt{linear\_traj\_trapezoidal}, default), con
+tempo di accelerazione $t_c$:
+\begin{equation}
+  \ddot s_c = \frac{1}{t_c\,(T - t_c)}, \qquad
+  s(t) =
+  \begin{cases}
+    \tfrac12\,\ddot s_c\, t^2 & 0 \le t \le t_c \\[2pt]
+    \ddot s_c\, t_c \left(t - \tfrac{t_c}{2}\right) & t_c < t \le T - t_c \\[2pt]
+    1 - \tfrac12\,\ddot s_c\,(T - t)^2 & T - t_c < t \le T
+  \end{cases}
+\end{equation}
+Con $T = 4$~s e $t_c = 1$~s la velocit\`a \`e continua e l'accelerazione \`e a
+gradini in quattro istanti.
+
+\paragraph{Cubico} (\texttt{linear\_traj\_cubic}):
+\begin{equation}
+  s(t) = 3\left(\frac{t}{T}\right)^2 - 2\left(\frac{t}{T}\right)^3 ,
+\end{equation}
+con velocit\`a nulla agli estremi e accelerazione a gradino solo all'inizio e
+alla fine.
+
+La retta \`e la scelta pi\`u prevedibile per avvicinarsi al muro: la pinza
+percorre il segmento pi\`u corto senza deviazioni laterali, cosa che
+un'interpolazione nello spazio dei giunti non garantisce.
+
+\section{Inversione cinematica ad anello chiuso (CLIK)}
+
+I riferimenti di giunto si ottengono con la stessa inversione cinematica
+differenziale del ramo \texttt{velocity} del nodo del corso:
+\begin{equation}
+  \dot q_d = J\pinv(q)
+  \begin{bmatrix} \dot p_d + K\,e_p \\ e_o \end{bmatrix},
+  \qquad
+  e_p = p_d - p(q), \qquad e_o = e_o\!\left(R_i,\ R(q)\right),
+  \label{eq:clik}
+\end{equation}
+con $K = 10~\text{s}^{-1}$ (parametro \texttt{Kp} del nodo) e $R_i$
+l'orientamento iniziale della flangia. Nel ramo \texttt{effort} il riferimento
+si integra e si deriva numericamente con il passo $\Delta t$ (MOD~10):
+\begin{equation}
+  q_d \leftarrow q_d + \dot q_d\,\Delta t, \qquad
+  \ddot q_d = \frac{\dot q_d^{\,new} - \dot q_d^{\,old}}{\Delta t},
+\end{equation}
+e \texttt{idCntr} insegue $q_d$, $\dot q_d$, $\ddot q_d$ con
+la~\eqref{eq:idcntr}. Il termine $M\ddot q_d$ fa accelerare il braccio senza
+dover aspettare che si formi un errore. L'integrazione riprende la riga
+commentata dell'originale \texttt{joint\_positions\_.data +=
+joint\_velocities\_.data * dt}.
+
+\paragraph{Perch\'e il termine $K\,e_p$.} Integrando solo $J\pinv \dot p_d$ gli
+errori si accumulano e la flangia deriva. Con la retroazione, per un Jacobiano
+non singolare, l'errore cinematico segue $\dot e_p = -K e_p$: tende a zero con
+costante di tempo $1/K = 0{,}1$~s.
+
+\paragraph{Errore di orientamento.} \texttt{computeOrientationError} di
+\file{utils.h} calcola
+\begin{equation}
+  e_o = \tfrac12 \left( r_{e,1} \times r_{d,1} + r_{e,2} \times r_{d,2}
+        + r_{e,3} \times r_{d,3} \right),
+\end{equation}
+dove $r_{d,i}$ e $r_{e,i}$ sono le colonne di $R_i$ e di $R(q)$. Come nel
+codice del corso, nella fase 2c entra nel vettore velocit\`a senza guadagno;
+dalla fase 2d $R_i$ \`e sostituito dall'orientamento desiderato interpolato e
+l'errore ha il guadagno $K_o$ (sezione~\ref{sec:orient}).
+
+\paragraph{Pseudoinversa.} La funzione \texttt{pseudoinverse} di
+\file{utils.h} calcola la SVD del Jacobiano e azzera i valori singolari
+inferiori a $10^{-4}$ invece di invertirli. Vicino a una singolarit\`a le
+velocit\`a crescono comunque, e per questo le pose singolari vengono evitate
+(sezioni~\ref{sec:home} e~\ref{sec:reach}).
+
+\section{CLIK sulla configurazione misurata}
+
+Jacobiano e posa della~\eqref{eq:clik} sono calcolati sulla configurazione
+\emph{misurata} $q$, come nel nodo del corso, e non sul riferimento $q_d$ come
+nella formulazione classica ($e = p_d - k(q_d)$). Le due versioni sono state
+confrontate: nella seconda un secondo oggetto \texttt{KDLRobot} seguiva i
+riferimenti.
+
+\begin{center}
+\begin{tabular}{lcc}
+\toprule
+Prova & CLIK su $q$ (corso) & CLIK su $q_d$ \\
+\midrule
+base ferma, errore massimo & 0{,}10~mm & 0{,}10~mm \\
+base che parte a 0{,}8~m/s in curva, errore finale & 0{,}08~mm & 3{,}8~mm \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Con la posa misurata la CLIK corregge anche l'errore di inseguimento della
+dinamica, quindi \`e stata tenuta la versione del corso, con un solo modello.
+
+\section{Passo temporale}
+
+Il nodo del corso calcola il passo come
+$\Delta t = T / \texttt{trajectory\_len}$. Il passo di controllo \`e eseguito a
+ogni messaggio \texttt{joint\_states}, cio\`e a 500~Hz di tempo simulato
+(MOD~12); con $T = 4$~s e \texttt{trajectory\_len} $= 2000$ si ha
+$\Delta t = 2$~ms, e il tempo della traiettoria coincide con quello simulato.
+Al termine ($t = T$) velocit\`a e accelerazione di riferimento vengono
+azzerate e il nodo continua a calcolare le coppie che tengono l'ultimo $q_d$
+(MOD~11); l'originale ripubblicava l'ultima coppia calcolata, fissa.
+
+\section{Attesa iniziale}
+\label{sec:delay}
+
+Il robot viene creato a 0{,}3~m dal suolo e a riposo sta a 0{,}132~m: all'avvio
+della simulazione cade di circa 17~cm. Nelle prove senza attesa la traiettoria
+partiva proprio durante la caduta e l'urto con il pavimento, circa 0{,}2~s dopo
+l'avvio, portava l'errore a 30--50~mm. Per questo il nodo tiene la
+configurazione iniziale per \texttt{start\_delay} $= 2$~s prima di far partire
+la traiettoria (MOD~9); durante l'attesa le coppie di \texttt{idCntr}
+sostengono gi\`a il braccio. Con l'attesa l'errore massimo torna a 0{,}1~mm.
+
+\section{Posa iniziale lontana dalle singolarit\`a}
+\label{sec:home}
+
+Fino alla fase 2b il braccio partiva dritto verso l'alto, la posa di default
+della macro UR. Con il gomito a 0 la catena \`e stesa e il Jacobiano \`e
+singolare: il valore singolare minimo $\sigma_{min}$ vale 0, e la
+pseudoinversa non si pu\`o usare. Le pose candidate sono state confrontate
+calcolando cinematica diretta e valori singolari dall'URDF:
+
+\begin{center}
+\begin{tabular}{lccc}
+\toprule
+$q$ [rad] & flangia in \texttt{arm\_base\_link} [m] & telecamera & $\sigma_{min}$ \\
+\midrule
+$(0,\ -1{,}57,\ 0,\ -1{,}57,\ 0,\ 0)$ & $(0{,}00;\ 0{,}23;\ 1{,}08)$ & di lato & 0{,}000 \\
+$(0,\ -2{,}0,\ 2{,}0,\ 0,\ 1{,}57,\ -1{,}57)$ & $(0{,}32;\ 0{,}13;\ 0{,}45)$ & avanti & 0{,}142 \\
+$(0,\ -1{,}57,\ 1{,}57,\ 0,\ 1{,}57,\ -1{,}57)$ & $(0{,}49;\ 0{,}13;\ 0{,}49)$ & avanti & 0{,}214 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+La posa scelta \`e l'ultima: gomito a $90^\circ$, buona distanza dalle
+singolarit\`a, telecamera che guarda in avanti con l'immagine dritta (asse $y$
+ottico verso il basso), come serve nella fase 3 per vedere il muro. \`E la posa
+di spawn (\texttt{initial\_value} nel blocco \texttt{ros2\_control}). Il nodo
+non ha una posa fissa: al primo messaggio copia nei riferimenti la
+configurazione misurata (MOD~7), quindi tiene il braccio dove \`e nato, senza
+strattoni. La posizione della flangia misurata in simulazione con
+\texttt{tf2\_echo} coincide con quella calcolata.
+
+Nella fase 2d i due polsi sono stati ruotati,
+$q = (0,\ -1{,}57,\ 1{,}57,\ -1{,}57,\ -1{,}57,\ 1{,}57)$: il gomito resta a
+$90^\circ$, la pinza e la telecamera guardano in basso, verso la piastra in
+cima al muro, e $\sigma_{min} = 0{,}22$. Il punto di presa parte da
+$(0{,}492;\ 0{,}133;\ 0{,}468)$~m con orientamento $R_y(\pi)$.
+
+\section{Portata}
+\label{sec:reach}
+
+Con il nodo usato prima di passare a quello del corso, un goal a 1{,}28~m,
+oltre la portata, ha portato il riferimento a stendere il braccio fino alla
+singolarit\`a, da cui non \`e pi\`u tornato indietro. Il punto finale deve
+quindi restare entro circa 0{,}80~m dall'origine di \texttt{arm\_base\_link}:
+la portata dichiarata dell'UR5e, 0{,}85~m, corrisponde al braccio
+completamente steso, cio\`e proprio alla singolarit\`a. Dalla fase 2d il nodo
+rifiuta i goal oltre \texttt{max\_reach} $= 0{,}80$~m (sezione~\ref{sec:goal}).
+
+\section{Parametri}
+
+I parametri della fase 2c (quelli della fase 2d sono nel
+capitolo~\ref{ch:presa}):
+
+\begin{lstlisting}[language=yaml]
+ros2_kdl_node:
+  ros__parameters:
+    end_position_x: 0.64     # m, punto finale in arm_base_link
+    end_position_y: 0.133
+    end_position_z: 0.34
+    traj_duration: 4.0       # s, durata del moto
+    acc_duration: 1.0        # s, accelerazione (profilo trapezoidale)
+    trajectory_len: 2000     # passi: dt = 4 s / 2000 = 2 ms
+    Kp: 10.0                 # 1/s, guadagno della CLIK
+    base_link: arm_base_link
+    tip_link: arm_tool0
+    joint_names: [arm_shoulder_pan_joint, arm_shoulder_lift_joint,
+                  arm_elbow_joint, arm_wrist_1_joint,
+                  arm_wrist_2_joint, arm_wrist_3_joint]
+    Kp_joint: 100.0          # guadagni di idCntr
+    Kd_joint: 20.0
+    start_delay: 2.0         # s, attesa prima del moto
+\end{lstlisting}
+
+\texttt{cmd\_interface}, \texttt{traj\_type} e \texttt{s\_type} non sono nel
+file: come nel corso li passa il launch (sezione~\ref{sec:launch}).
+
+\section{Valutazione dell'inseguimento}
+
+Nelle fasi 2c e 2d, come nel nodo del corso, il nodo stampava a ogni passo
+\texttt{The error norm is : \dots}, la norma di $e_p$ in metri: la distanza tra
+la posizione desiderata dal planner e quella misurata. Il massimo di
+queste righe \`e l'errore massimo, l'ultima \`e l'errore finale. Dalla fase 3
+il nodo calcola da solo media, massimo e valore finale e li scrive a fine moto
+(capitolo~\ref{ch:visione}). I risultati sono nel
+capitolo~\ref{ch:risultati}.

@@ -40,5 +40,11 @@
         </material>
       </visual>
     </link>
+    <!-- True pose of the wall on /model/<name>/pose, for the simulation of the magnet (magnet_gripper.py) -->
+    <plugin filename="ignition-gazebo-pose-publisher-system" name="ignition::gazebo::systems::PosePublisher">
+      <publish_link_pose>false</publish_link_pose>
+      <publish_nested_model_pose>true</publish_nested_model_pose>
+      <update_frequency>10</update_frequency>
+    </plugin>
   </model>
 </sdf>

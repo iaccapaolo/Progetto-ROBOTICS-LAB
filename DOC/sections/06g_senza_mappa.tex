@@ -1,0 +1,112 @@
+\chapter{Navigazione senza mappa e velocit\`a (fase 6.2)}
+\label{ch:senza-mappa}
+
+\section{SLAM e Nav2 insieme}
+
+Con \texttt{use\_slam:=true}, \file{husky\_navigation.launch.py} (anche
+attraverso \file{mission.launch.py}) avvia la navigazione senza mappa
+salvata, con lo schema di \file{fra2mo\_explore.launch.py} del corso:
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{l>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\toprule
+ & \textbf{\texttt{use\_slam:=false}} (default) & \textbf{\texttt{use\_slam:=true}} \\
+\midrule
+\texttt{map}~$\to$~\texttt{odom} & AMCL sulla mappa salvata & \texttt{slam\_toolbox} (nostro \file{husky\_slam.launch.py}, \file{slam.yaml} della fase 4) \\
+\topic{/map} & \texttt{map\_server}, \file{arena.yaml} & la mappa che cresce \\
+Nav2 & \file{bringup\_launch.py} & \file{navigation\_launch.py} (solo i server) \\
+Ponte e RViz & \multicolumn{2}{c}{comuni ai due rami} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Il planner ha \texttt{allow\_unknown}: pianifica anche attraverso le celle
+ignote e ripianifica man mano che la mappa si riempie. Il frame \texttt{map}
+nasce sulla posa della base all'avvio, quindi coincide con il mondo di Gazebo;
+per questo simulazione e navigazione vanno avviate insieme: rilanciate su una
+simulazione gi\`a in corso, la mappa nasce su un'odometria che ha derivato e il
+goal indica il punto sbagliato.
+
+\paragraph{Il nome dell'argomento.} \file{bringup\_launch.py} di Nav2
+dichiara un argomento \texttt{slam}, valutato come booleano Python
+(\fn{PythonExpression}\texttt{(['not ', slam])}). Le configurazioni di un
+launch arrivano nei launch inclusi, e \texttt{DeclareLaunchArgument} usa il
+default solo se la configurazione non esiste: un nostro argomento
+\texttt{slam:=false} faceva valutare a Nav2 \texttt{not false}
+(``name 'false' is not defined''). Il nostro si chiama quindi
+\texttt{use\_slam}. Regola: in un launch che include Nav2, nessun argomento
+con i nomi di Nav2. Lo \texttt{slam:=True} di Nav2 non \`e usato perch\'e
+avvierebbe \texttt{slam\_toolbox} con il suo launch e i suoi parametri.
+
+\paragraph{Costmap globale a finestra mobile.} Con il livello statico il
+costmap globale prende la dimensione della mappa; con lo SLAM la mappa
+contiene solo ci\`o che il lidar ha visto. Nel mondo \texttt{office} la
+stanza C era nascosta e il planner rifiutava il goal (``The goal sent to the
+planner is off the global costmap'', costmap di $98 \times 118$ celle, 15
+recuperi). Il costmap globale \`e ora una finestra di $24 \times 24$~m
+centrata sul robot (\texttt{rolling\_window}): il goal \`e dentro, in celle
+ignote attraversabili. Limite: goal entro 12~m.
+
+\section{Il mondo \texttt{office}}
+
+\file{worlds/office.sdf} ha gli stessi sistemi dell'arena. La stanza A
+(partenza) e la stanza C (goal in $(7, 0)$) non comunicano: in mezzo c'\`e un
+ripostiglio chiuso, e si passa dalla porta A, da un corridoio a nord con un
+pilastro e dalla porta C, larghe 1{,}4~m. Il muro rimovibile chiude la porta C,
+ruotato di $20^\circ$ (imbardata $\pi/2 + 0{,}35$). Senza il muro, la base
+pianifica dritto verso est nell'ignoto, vede la parete del ripostiglio,
+ripianifica verso nord e arriva nella stanza C in circa 14~s. All'avvio pu\`o
+ruotare sul posto: \`e un recupero di Nav2 (pulizia dei costmap, rotazione)
+con la mappa ancora quasi vuota, da gestire nella missione in ambiente
+sconosciuto, perch\'e \file{blocked\_passage.py} prende il primo recupero per
+un passaggio bloccato.
+
+\section{Velocit\`a massima}
+
+Controllore (Regulated Pure Pursuit) e smoother sono alla velocit\`a massima
+dell'Husky, 1{,}0~m/s e 1{,}0~rad/s (\file{control.yaml} di Clearpath; fino
+alla fase 5: 0{,}3~m/s e 0{,}6~rad/s), con il controllore a 10~Hz e lo
+smoother a 20~Hz.
+
+\paragraph{Il problema.} A piena velocit\`a la base faceva le curve larghe e
+si fermava vicino alle pareti: in una prova 444 avvisi ``detected collision
+ahead'' e 9 ``Controller patience exceeded''. Il controllore
+(\fn{isCollisionImminent}, sorgente di Humble) proietta il comando
+$(v, \omega)$ per al pi\`u 1~s e si ferma se l'impronta tocca una cella
+letale.
+
+\paragraph{La curvatura.} In curva $\omega = v/r$, quindi con
+$\omega \le \omega_{max}$ deve essere $v \le \omega_{max}\, r$. Lo smoother
+limitava $\omega$ senza ridurre $v$ (\texttt{scale\_velocities: False}): la
+curvatura $v/\omega$ cambiava e la base seguiva un arco pi\`u largo. Le
+correzioni:
+\begin{itemize}
+  \item \texttt{scale\_velocities: True}: se una velocit\`a \`e limitata, le
+        altre sono ridotte nella stessa proporzione e la curvatura resta;
+  \item rallentamento in curva con $r_{min} = 1{,}2~\mathrm{m} \ge
+        v_{max}/\omega_{max}$: sotto quel raggio $v = v_{max}\, r / r_{min}$,
+        e la $\omega$ richiesta, $v_{max}/r_{min}$, non supera il limite;
+  \item accelerazione angolare 2~rad/s$^2$ (1 per Clearpath; il nostro
+        controller delle ruote non ha limiti di accelerazione), lineare
+        1~m/s$^2$;
+  \item lookahead 0{,}6--1{,}2~m (1{,}2~s): la curvatura si calcola su un
+        punto prima della porta, non oltre la curva;
+  \item rallentamento entro 1~m dagli ostacoli, con
+        \texttt{inflation\_cost\_scaling\_factor} uguale a quello del costmap
+        \emph{locale}, da cui il controllore ricostruisce la distanza;
+  \item costmap globale aggiornato a 5~Hz e pubblicato a 2~Hz, per il carico
+        della finestra di 24~m.
+\end{itemize}
+Dopo le correzioni: un solo avviso, nessun fallimento, stanza C raggiunta in
+14~s. L'allineamento con il laser resta a 0{,}25~m/s, dove conta la
+precisione.
+
+\section{Uso}
+
+\begin{lstlisting}[language=bash]
+# mondo mai mappato, SLAM, senza muro e senza coordinatore
+ros2 launch husky_ur_navigation mission.launch.py world:=office use_slam:=true \
+  remove_wall:=true mission:=false
+ros2 action send_goal /navigate_to_pose nav2_msgs/action/NavigateToPose \
+  "{pose: {header: {frame_id: map}, pose: {position: {x: 7.0, y: 0.0}, orientation: {w: 1.0}}}}"
+\end{lstlisting}

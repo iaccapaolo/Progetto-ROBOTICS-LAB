@@ -1,0 +1,88 @@
+\chapter{Ambiente di sviluppo (fase 0)}
+\label{ch:ambiente}
+
+\section{Container Docker}
+
+Tutto gira in un container Docker costruito con gli script del corso
+(\file{docker\_scripts/}), cos\`i l'ambiente \`e riproducibile su qualsiasi PC
+Linux e non dipende dai pacchetti installati sull'host. L'immagine
+\texttt{rl\_project\_img} contiene Ubuntu~22.04, ROS~2 Humble e Gazebo
+Fortress.
+
+Al \file{Dockerfile} del corso \`e stato aggiunto un blocco separato con le
+dipendenze del progetto, lasciando invariati i blocchi originali:
+
+\begin{itemize}
+  \item modelli: \texttt{clearpath-platform-description},
+        \texttt{clearpath-simulator}, \texttt{clearpath-sensors-description},
+        \texttt{ur-description};
+  \item cinematica e dinamica: \texttt{kdl-parser}, \texttt{orocos-kdl-vendor},
+        \texttt{tf2-geometry-msgs};
+  \item fasi successive: \texttt{navigation2}, \texttt{nav2-bringup},
+        \texttt{slam-toolbox}, \texttt{aruco-ros}, \texttt{aruco-msgs},
+        \texttt{cv-bridge}, \texttt{image-transport};
+  \item strumenti: \texttt{rqt-image-view}, \texttt{teleop-twist-keyboard}.
+\end{itemize}
+
+\section{Accelerazione grafica}
+
+Il PC di sviluppo \`e un portatile con grafica ibrida (Intel + NVIDIA). In
+\file{docker\_run\_container.sh} sono state aggiunte al comando
+\texttt{docker run} l'opzione \texttt{--gpus all} e tre variabili d'ambiente:
+
+\begin{itemize}
+  \item \texttt{NVIDIA\_DRIVER\_CAPABILITIES=all}: espone al container anche
+        le librerie grafiche, non solo quelle di calcolo;
+  \item \texttt{\_\_NV\_PRIME\_RENDER\_OFFLOAD=1} e
+        \texttt{\_\_GLX\_VENDOR\_LIBRARY\_NAME=nvidia}: con la PRIME offload il
+        rendering OpenGL viene eseguito dalla GPU NVIDIA invece che da quella
+        integrata.
+\end{itemize}
+
+Senza GPU NVIDIA basta togliere queste quattro opzioni: Gazebo usa il
+rendering software, pi\`u lento.
+
+\section{Script di avvio}
+
+Gli script \file{start.sh} e \file{connect.sh} nella radice del repository
+avvolgono quelli del corso.
+
+\paragraph{\file{start.sh}}
+\begin{enumerate}
+  \item se il container \`e gi\`a in esecuzione, apre un altro terminale al
+        suo interno (come \file{connect.sh}) invece di fallire;
+  \item costruisce l'immagine solo se non esiste ancora;
+  \item calcola il percorso di \file{src/} relativo alla home, come si aspetta
+        \file{docker\_run\_container.sh}, che monta
+        \texttt{/home/\$USER/<cartella>} come
+        \texttt{/home/user/ros2\_ws/src};
+  \item avvia il container passando come comando la compilazione del
+        workspace seguita da una shell interattiva:
+\begin{lstlisting}[language=bash]
+bash -c "source /opt/ros/humble/setup.bash && cd ~/ros2_ws \
+         && colcon build --symlink-install; exec bash"
+\end{lstlisting}
+\end{enumerate}
+
+Per permetterlo, \file{docker\_run\_container.sh} passa gli argomenti dopo il
+terzo a \texttt{docker run} come comando (\verb|"${@:4}"|); con tre argomenti
+lo script si comporta come l'originale.
+
+\paragraph{\file{connect.sh}} verifica che il container sia attivo e chiama
+\file{docker\_connect.sh} del corso. I nuovi terminali caricano il workspace
+attraverso il \file{.bashrc} predisposto dal Dockerfile.
+
+\paragraph{Persistenza.} Il container \`e avviato con \texttt{--rm}: alla
+chiusura viene eliminato. Il codice in \file{src/} resta sull'host perch\'e \`e
+montato; \file{build/} e \file{install/} vengono ricostruiti a ogni avvio.
+
+\section{Scelte di versione}
+
+\begin{itemize}
+  \item \textbf{Gazebo Fortress} \`e la versione abbinata ufficialmente a ROS~2
+        Humble ed \`e quella usata nel corso; i pacchetti
+        \texttt{ign\_ros2\_control} e \texttt{ros\_gz} di Humble sono
+        compilati per Fortress.
+  \item \textbf{Nessun kernel real-time}: il controllo gira in simulazione,
+        dove il tempo \`e quello di Gazebo e non quello reale.
+\end{itemize}

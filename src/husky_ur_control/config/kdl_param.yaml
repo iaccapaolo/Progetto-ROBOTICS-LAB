@@ -7,7 +7,9 @@ ros2_kdl_node:
     end_position_y: 0.0
     end_position_z: 0.62
     traj_duration: 1.0     # s, every motion
-    acc_duration: 0.25     # s
+    # s; a shorter ramp lowers the top speed of the motion, 1 / (traj_duration - acc_duration) of the path per second:
+    # with 0.25 s the motion from the deposit to the observation pose needs 3.2 rad/s, above the limit of the UR5e (pi)
+    acc_duration: 0.20
     # Steps of the trajectory, one per joint state message: 500 Hz x traj_duration, so dt = 2 ms. To be changed
     # together with traj_duration, otherwise the time of the trajectory no longer runs with the simulation time
     trajectory_len: 500

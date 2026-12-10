@@ -2,8 +2,8 @@
 <robot xmlns:xacro="http://ros.org/wiki/xacro">
 
   <!-- Magnetic gripper on the arm flange: a plate that touches the grasp plate of the wall
-      and a Gazebo DetachableJoint that fixes the wall to the arm on request. -->
-  <xacro:macro name="magnet_gripper" params="parent prefix child_model child_link">
+      and a Gazebo DetachableJoint for each wall, that fixes it to the arm on request. -->
+  <xacro:macro name="magnet_gripper" params="parent prefix walls child_link">
 
     <!-- Plate: 2 cm thick, so it touches the wall before the camera (which sticks out 1.25 cm).
          Inertia of a solid cylinder: Ixx = Iyy = m(3r^2 + h^2)/12, Izz = m r^2/2 -->
@@ -37,23 +37,31 @@
       <origin xyz="0 0 0.02" rpy="0 0 0"/>
     </joint>
 
-    <!-- Gazebo DetachableJoint: fixes the child link to the arm on request.
-         In Gazebo the fixed links (tool0, plate, grasp point) are merged into wrist_3_link,
-         so that is the parent link. The joint is created at start: the launch file
-         detaches it while the simulation is still paused. -->
-    <gazebo>
-      <plugin filename="ignition-gazebo-detachable-joint-system"
-              name="ignition::gazebo::systems::DetachableJoint">
-        <parent_link>${prefix}wrist_3_link</parent_link>
-        <child_model>${child_model}</child_model>
-        <child_link>${child_link}</child_link>
-        <attach_topic>/arm/gripper/attach</attach_topic>
-        <detach_topic>/arm/gripper/detach</detach_topic>
-        <output_topic>/arm/gripper/state</output_topic>
-      </plugin>
-    </gazebo>
+    <!-- One joint for each wall, with its own topics: a DetachableJoint fixes only the model it is given -->
+    <xacro:detachable_walls names="${walls.split()}" prefix="${prefix}" child_link="${child_link}"/>
 
+  </xacro:macro>
 
+  <!-- Gazebo DetachableJoint: fixes the child link to the arm on request, for the first wall of the list, then for
+       the others (xacro has no loops, the macro calls itself).
+       In Gazebo the fixed links (tool0, plate, grasp point) are merged into wrist_3_link,
+       so that is the parent link. The joint is created at start: the launch file
+       detaches it while the simulation is still paused. -->
+  <xacro:macro name="detachable_walls" params="names prefix child_link">
+    <xacro:if value="${len(names) > 0}">
+      <gazebo>
+        <plugin filename="ignition-gazebo-detachable-joint-system"
+                name="ignition::gazebo::systems::DetachableJoint">
+          <parent_link>${prefix}wrist_3_link</parent_link>
+          <child_model>${names[0]}</child_model>
+          <child_link>${child_link}</child_link>
+          <attach_topic>/arm/gripper/${names[0]}/attach</attach_topic>
+          <detach_topic>/arm/gripper/${names[0]}/detach</detach_topic>
+          <output_topic>/arm/gripper/${names[0]}/state</output_topic>
+        </plugin>
+      </gazebo>
+      <xacro:detachable_walls names="${names[1:]}" prefix="${prefix}" child_link="${child_link}"/>
+    </xacro:if>
   </xacro:macro>
 
 </robot>
