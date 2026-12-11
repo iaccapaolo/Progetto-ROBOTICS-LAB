@@ -8,7 +8,6 @@ from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, PythonExpression
@@ -71,9 +70,7 @@ def generate_launch_description():
         output='screen',
         parameters=[
             LaunchConfiguration("params_file"),
-            {'cmd_interface': LaunchConfiguration('cmd_interface'),
-             'traj_type': LaunchConfiguration('traj_type'),
-             's_type': LaunchConfiguration('s_type'),
+            {'s_type': LaunchConfiguration('s_type'),
              'use_sim_time': True,
         },
         payload,
@@ -127,18 +124,6 @@ def generate_launch_description():
 
 
     return LaunchDescription([
-        DeclareLaunchArgument(
-            'cmd_interface',
-            default_value='effort',
-            choices=['effort'],
-            description='Command interface of the KDL node: the arm only declares the effort interface.',
-        ),
-        DeclareLaunchArgument(
-            'traj_type',
-            default_value='linear',
-            choices=['linear', 'circular'],
-            description='Geometric trajectory type.',
-        ),
         DeclareLaunchArgument(
             's_type',
             default_value='trapezoidal',

@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.8)
 project(husky_ur_navigation)
 
+# Optimized build (-O3) unless another type is given: colcon build --cmake-args -DCMAKE_BUILD_TYPE=Debug
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
 find_package(rclcpp REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
@@ -39,7 +44,7 @@ install(DIRECTORY config launch maps rviz
 )
 
 # Python nodes
-install(PROGRAMS scripts/blocked_passage.py scripts/mission_coordinator.py
+install(PROGRAMS scripts/blocked_passage.py scripts/mission_coordinator.py scripts/explore_arena.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

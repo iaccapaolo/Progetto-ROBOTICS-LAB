@@ -1,19 +1,11 @@
 ros2_kdl_node:
   ros__parameters:
-    # First straight line (only with initial_motion: true), from the grasp point at start to this point (in arm_base_link):
-    # observation pose, 40 cm above the centre of the wall: the wrist camera sees the marker even with the base
-    # 15 cm off the ideal pose (tolerance of the laser alignment)
-    end_position_x: 0.55
-    end_position_y: 0.0
-    end_position_z: 0.62
     traj_duration: 1.0     # s, every motion
     # s; a shorter ramp lowers the top speed of the motion, 1 / (traj_duration - acc_duration) of the path per second:
     # with 0.25 s the motion from the deposit to the observation pose needs 3.2 rad/s, above the limit of the UR5e (pi)
     acc_duration: 0.20
-    # Steps of the trajectory, one per joint state message: with the physics step of 3 ms the controllers run at
-    # every step (update_rate 500 Hz, period 2 ms <= 3 ms), so the joint states come at 333 Hz: 333 x traj_duration,
-    # dt = 3.003 ms (0.1 % slower than the simulation). Was 500 with the step of 2 ms. To be changed together with
-    # traj_duration and the physics step, otherwise the time of the trajectory no longer runs with the simulation time
+    # Nominal number of control steps of a motion (joint states at 333 Hz x traj_duration): control period of the
+    # first step and largest period accepted. The actual period comes from the stamps of the joint states
     trajectory_len: 333
 
     # Gain of the position error in the CLIK (1/s)
@@ -40,8 +32,6 @@ ros2_kdl_node:
     start_delay: 2.0
     # Goals farther than this from arm_base_link are rejected (m)
     max_reach: 0.80
-    # First motion to end_position at start; false: the arm stays in the home pose until a goal arrives
-    initial_motion: false
 
 
 aruco_grasp_node:
