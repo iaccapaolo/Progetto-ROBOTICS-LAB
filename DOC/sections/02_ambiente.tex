@@ -1,88 +1,132 @@
-\chapter{Ambiente di sviluppo (fase 0)}
+\chapter{Ambiente di sviluppo}
 \label{ch:ambiente}
 
+\section{Versioni e motivazioni}
+\label{sec:versioni}
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}lX@{}}
+\toprule
+\textbf{Componente} & \textbf{Versione e motivo} \\
+\midrule
+Sistema e ROS & Ubuntu~22{,}04 con ROS~2 Humble (immagine
+  \texttt{osrf/ros:humble-desktop}), la distribuzione del corso \\
+Simulatore & Gazebo Fortress (Ignition Gazebo~6), abbinato ufficialmente a
+  Humble: \texttt{ign\_ros2\_control} e \texttt{ros\_gz} di Humble sono
+  compilati per Fortress \\
+Controllo & \texttt{ros2\_control} con \texttt{ign\_ros2\_control};
+  KDL (\texttt{orocos\_kdl}, \texttt{kdl\_parser}) per cinematica e dinamica
+  del braccio, come nel pacchetto del corso \\
+Navigazione & Nav2 1.1.20, \texttt{slam\_toolbox}, AMCL,
+  \texttt{robot\_localization} (EKF), \texttt{twist\_mux} \\
+Visione & \texttt{aruco\_ros}, \texttt{cv\_bridge},
+  \texttt{image\_geometry}, PCL (\texttt{pcl\_conversions}) \\
+Modelli & \texttt{clearpath\_platform\_description} (Husky A200),
+  \texttt{ur\_description} (UR5e): modelli ufficiali, con masse e inerzie
+  corrette \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Il controllo gira in simulazione, dove il tempo è quello di Gazebo
+(\param{use\_sim\_time}): un kernel real-time non servirebbe, perché un
+ritardo del calcolo rallenta la simulazione invece di alterare il controllo.
+
 \section{Container Docker}
+\label{sec:docker}
 
-Tutto gira in un container Docker costruito con gli script del corso
-(\file{docker\_scripts/}), cos\`i l'ambiente \`e riproducibile su qualsiasi PC
-Linux e non dipende dai pacchetti installati sull'host. L'immagine
-\texttt{rl\_project\_img} contiene Ubuntu~22.04, ROS~2 Humble e Gazebo
-Fortress.
+Tutto gira nel container \texttt{rl\_project\_cont}, creato dall'immagine
+\texttt{rl\_project\_img} con gli script del corso in
+\file{docker\_scripts/}. Il container rende l'ambiente riproducibile su un
+qualsiasi PC Linux e indipendente dai pacchetti dell'host.
 
-Al \file{Dockerfile} del corso \`e stato aggiunto un blocco separato con le
-dipendenze del progetto, lasciando invariati i blocchi originali:
-
+Il \file{Dockerfile} del corso parte da \texttt{osrf/ros:humble-desktop},
+installa Gazebo Fortress e i pacchetti di \texttt{ros2\_control} e
+\texttt{ros\_gz}, e crea un utente con lo stesso UID e GID dell'utente
+dell'host, così i file scritti nella cartella montata restano dell'utente.
+In coda è stato aggiunto un blocco separato con le dipendenze del progetto,
+senza toccare i blocchi originali:
 \begin{itemize}
-  \item modelli: \texttt{clearpath-platform-description},
-        \texttt{clearpath-simulator}, \texttt{clearpath-sensors-description},
-        \texttt{ur-description};
-  \item cinematica e dinamica: \texttt{kdl-parser}, \texttt{orocos-kdl-vendor},
-        \texttt{tf2-geometry-msgs};
-  \item fasi successive: \texttt{navigation2}, \texttt{nav2-bringup},
+  \item modelli e simulazione Clearpath: \texttt{clearpath-simulator},
+        \texttt{clearpath-platform-description},
+        \texttt{clearpath-sensors-description}, \texttt{ur-description};
+  \item cinematica e dinamica: \texttt{kdl-parser},
+        \texttt{orocos-kdl-vendor}, \texttt{tf2-geometry-msgs};
+  \item navigazione e visione: \texttt{navigation2}, \texttt{nav2-bringup},
         \texttt{slam-toolbox}, \texttt{aruco-ros}, \texttt{aruco-msgs},
         \texttt{cv-bridge}, \texttt{image-transport};
   \item strumenti: \texttt{rqt-image-view}, \texttt{teleop-twist-keyboard}.
 \end{itemize}
-
-\section{Accelerazione grafica}
-
-Il PC di sviluppo \`e un portatile con grafica ibrida (Intel + NVIDIA). In
-\file{docker\_run\_container.sh} sono state aggiunte al comando
-\texttt{docker run} l'opzione \texttt{--gpus all} e tre variabili d'ambiente:
-
-\begin{itemize}
-  \item \texttt{NVIDIA\_DRIVER\_CAPABILITIES=all}: espone al container anche
-        le librerie grafiche, non solo quelle di calcolo;
-  \item \texttt{\_\_NV\_PRIME\_RENDER\_OFFLOAD=1} e
-        \texttt{\_\_GLX\_VENDOR\_LIBRARY\_NAME=nvidia}: con la PRIME offload il
-        rendering OpenGL viene eseguito dalla GPU NVIDIA invece che da quella
-        integrata.
-\end{itemize}
-
-Senza GPU NVIDIA basta togliere queste quattro opzioni: Gazebo usa il
-rendering software, pi\`u lento.
+\texttt{robot\_localization} e \texttt{twist\_mux} non sono elencati: arrivano
+come dipendenze di \texttt{clearpath\_control}, che li usa per lo stesso
+scopo sul robot reale; \texttt{pcl\_conversions} e \texttt{image\_geometry}
+fanno parte di \texttt{ros-humble-desktop}. Nell'immagine costruita le
+versioni installate sono state verificate con \texttt{dpkg}.
 
 \section{Script di avvio}
+\label{sec:script}
 
-Gli script \file{start.sh} e \file{connect.sh} nella radice del repository
-avvolgono quelli del corso.
+\file{start.sh} e \file{connect.sh}, nella radice del repository, avvolgono
+gli script del corso.
 
-\paragraph{\file{start.sh}}
+\paragraph{\file{start.sh}} esegue, in ordine:
 \begin{enumerate}
-  \item se il container \`e gi\`a in esecuzione, apre un altro terminale al
-        suo interno (come \file{connect.sh}) invece di fallire;
-  \item costruisce l'immagine solo se non esiste ancora;
-  \item calcola il percorso di \file{src/} relativo alla home, come si aspetta
-        \file{docker\_run\_container.sh}, che monta
-        \texttt{/home/\$USER/<cartella>} come
-        \texttt{/home/user/ros2\_ws/src};
+  \item ricava il percorso di \file{src/} relativo alla home, perché
+        \file{docker\_run\_container.sh} monta \texttt{/home/\$USER/<cartella>}
+        come \texttt{/home/user/ros2\_ws/src}; per questo il repository deve
+        stare dentro la home, altrimenti lo script si ferma con un errore;
+  \item se il container \texttt{rl\_project\_cont} è già in esecuzione, apre
+        un altro terminale al suo interno (esegue \file{connect.sh}): può
+        esistere un solo container con quel nome, e fallire sarebbe inutile;
+  \item se l'immagine \texttt{rl\_project\_img} non esiste, la costruisce
+        con \file{docker\_build\_image.sh}; le esecuzioni successive non
+        ricostruiscono nulla;
   \item avvia il container passando come comando la compilazione del
-        workspace seguita da una shell interattiva:
+        workspace seguita da una shell:
 \begin{lstlisting}[language=bash]
 bash -c "source /opt/ros/humble/setup.bash && cd ~/ros2_ws \
          && colcon build --symlink-install; exec bash"
 \end{lstlisting}
 \end{enumerate}
+Con \texttt{--symlink-install} i file Python, i launch e i YAML installati
+sono collegamenti ai sorgenti: una modifica a uno script o a un parametro ha
+effetto al successivo avvio senza ricompilare. I pacchetti C++ di
+\texttt{husky\_ur\_control} e \texttt{husky\_ur\_navigation} si compilano in
+\texttt{Release} se non si indica un altro tipo (\texttt{CMAKE\_BUILD\_TYPE}
+nei \file{CMakeLists.txt}): il passo di controllo del braccio si ripete 333 volte al secondo
+di tempo simulato e la nuvola di punti va elaborata a ogni immagine, e senza
+ottimizzazioni il codice basato su Eigen e PCL è molto più lento.
 
-Per permetterlo, \file{docker\_run\_container.sh} passa gli argomenti dopo il
-terzo a \texttt{docker run} come comando (\verb|"${@:4}"|); con tre argomenti
-lo script si comporta come l'originale.
+Per accettare il comando, \file{docker\_run\_container.sh} passa a
+\texttt{docker run} gli argomenti dopo il terzo (\verb|"${@:4}"|); con tre
+soli argomenti si comporta come l'originale.
 
-\paragraph{\file{connect.sh}} verifica che il container sia attivo e chiama
-\file{docker\_connect.sh} del corso. I nuovi terminali caricano il workspace
-attraverso il \file{.bashrc} predisposto dal Dockerfile.
+\paragraph{\file{connect.sh}} controlla che il container sia attivo e chiama
+\file{docker\_connect.sh} del corso. I nuovi terminali caricano ROS e il
+workspace attraverso il \file{.bashrc} scritto dal \file{Dockerfile}.
 
-\paragraph{Persistenza.} Il container \`e avviato con \texttt{--rm}: alla
-chiusura viene eliminato. Il codice in \file{src/} resta sull'host perch\'e \`e
-montato; \file{build/} e \file{install/} vengono ricostruiti a ogni avvio.
+\paragraph{Persistenza.} Il container è avviato con \texttt{--rm} e viene
+eliminato alla chiusura. Il codice resta sull'host perché \file{src/} è
+montato; \file{build/} e \file{install/} si ricostruiscono a ogni avvio.
 
-\section{Scelte di versione}
+\section{Grafica e GPU}
+\label{sec:gpu}
 
+Il PC di sviluppo è un portatile con grafica ibrida (Intel e NVIDIA). In
+\file{docker\_run\_container.sh} il comando \texttt{docker run} ha l'opzione
+\texttt{--gpus all} e tre variabili d'ambiente:
 \begin{itemize}
-  \item \textbf{Gazebo Fortress} \`e la versione abbinata ufficialmente a ROS~2
-        Humble ed \`e quella usata nel corso; i pacchetti
-        \texttt{ign\_ros2\_control} e \texttt{ros\_gz} di Humble sono
-        compilati per Fortress.
-  \item \textbf{Nessun kernel real-time}: il controllo gira in simulazione,
-        dove il tempo \`e quello di Gazebo e non quello reale.
+  \item \texttt{NVIDIA\_DRIVER\_CAPABILITIES=all}: espone nel container anche
+        le librerie grafiche del driver, non solo quelle di calcolo;
+  \item \texttt{\_\_NV\_PRIME\_RENDER\_OFFLOAD=1} e
+        \texttt{\_\_GLX\_VENDOR\_LIBRARY\_NAME=nvidia}: con la PRIME offload
+        il rendering OpenGL è eseguito dalla GPU NVIDIA e non da quella
+        integrata.
 \end{itemize}
+La GPU serve soprattutto ai sensori: il lidar è un \texttt{gpu\_lidar} e la
+telecamera RGB-D è resa con \texttt{ogre2}, quindi entrambi richiedono il
+rendering anche senza interfaccia grafica. Su un PC senza GPU NVIDIA basta
+togliere le quattro opzioni: Gazebo usa il rendering software, più lento.
+Il container usa la rete dell'host (\texttt{--net=host}) e il server X
+dell'host (\texttt{DISPLAY} e la cartella \file{/tmp/.X11-unix}), così Gazebo e
+RViz aprono le finestre sul desktop.

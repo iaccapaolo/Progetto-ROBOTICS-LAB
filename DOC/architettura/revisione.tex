@@ -1,0 +1,100 @@
+% Revisione del codice (incluso da main.tex). Fonte: DOC/correzioni_codice.md (punti verificati su file e riga)
+La revisione di questa sessione ha controllato ogni punto su file e riga del codice attuale. L'elenco completo, con le
+correzioni proposte, è in \file{DOC/correzioni\_codice.md}; qui c'è il riassunto. I riferimenti sono relativi a
+\file{src/}; i numeri di riga valgono per il codice di oggi.
+
+\subsection{Già fatto}
+\begin{longtable}{L{0.6cm}L{3.8cm}L{8.6cm}L{1.2cm}}
+\toprule \textbf{N.} & \textbf{File} & \textbf{Modifica} & \textbf{Stato} \\ \midrule \endhead
+1 & libreria KDL & Solo retta (trapezio o cubica), CLIK, \fn{idCntr}. Tolti traiettoria circolare, IK numerica,
+limiti di giunto, interfacce di posizione e velocità, moto iniziale automatico; classe \fn{ArmControlNode}. & fatto \\
+2 & \file{ros2\_kdl\_node.cpp} & Parametri validati (eccezione, \fn{RCLCPP\_FATAL}); $\Delta t$ dai timestamp degli
+stati con limite $5\times$; un passo per messaggio; \fn{compute\_torques}, \fn{publish\_command}; posa misurata tenuta
+fino al primo goal. & fatto \\
+3 & \file{kdl\_robot.*} & \fn{update} calcola solo $M$, $C$, $g$, posa e Jacobiano spaziale; vettori Eigen; solutori in
+\fn{unique\_ptr}. & fatto \\
+4 & \file{CMakeLists.txt} (control, navigation) & Build \fn{Release} di default. & fatto \\
+5 & \file{aruco\_grasp\_node.cpp} & Cancel sempre accettato; timer di 100~ms che chiude il passo cancellato;
+\fn{move\_pending\_}. & fatto \\
+6 & \file{blocked\_passage.py}, \file{mission\_coordinator.py} & Mappa in NumPy una volta per messaggio; immagine
+integrale in cache; \fn{map\_cells} per \fn{approach\_pose} e \fn{deposit\_side} (stesse decisioni, 20--80 volte più
+veloci, misurato). & fatto \\
+7 & \file{explore.launch.py}, \file{explore\_arena.py} & Nuovi: esplorazione con SLAM e salvataggio della mappa. &
+fatto \\
+8 & \file{maps/arena.*} & Mappa rigenerata, allineata al mondo (misurato: $-0.48$°, circa 6~cm in $y$); posa iniziale
+di AMCL (0, 0, 0). & fatto \\
+9 & \file{navigation.yaml} & Solo parametri letti da Humble e diversi dai default; \fn{behavior\_server} in \fn{odom}.
+& fatto \\
+\bottomrule
+\end{longtable}
+
+\subsection{Errori da correggere}
+\begin{longtable}{L{0.6cm}L{4.5cm}L{7.5cm}L{1.6cm}}
+\toprule \textbf{Id} & \textbf{File} & \textbf{Problema} & \textbf{Stato} \\ \midrule \endhead
+A1 & \file{mission.launch.py:60--70} & Non passa \param{map}: con \param{use\_slam} false e un mondo diverso
+dall'arena AMCL usa \file{arena.yaml}. & da applicare \\
+A2 & \file{blocked\_passage.py:346--347} & \fn{face} non legge l'esito dello Spin. & da applicare \\
+A3 & \file{mission\_coordinator.py:80--85} & Goal accettato dopo 5~s trattato come rifiutato, ma eseguito. & da
+applicare \\
+A4 & \file{ros2\_kdl\_node.cpp:212--215} & Cancel ignorato durante \param{start\_delay}. & da applicare \\
+A5 & \file{aruco\_grasp\_node.cpp:56} & Default di \param{place\_position} diverso dallo YAML. & da applicare \\
+A6 & \file{explore\_arena.py:115} & \fn{pose()} può essere \fn{None}: uscita con errore, mappa non salvata. & da
+applicare \\
+A7 & \file{ros2\_kdl\_node.cpp:77} & Default di \param{tip\_link} \fn{arm\_tool0} invece di \fn{arm\_grasp\_point}. &
+da applicare \\
+A8 & \file{aruco\_grasp\_node.cpp:170--174} & Cancel durante \fn{release}: la ritirata non parte. & da applicare \\
+A9 & \file{ros2\_kdl\_node.cpp:48--51}, \file{aruco\_grasp\_node.cpp:56} & Lunghezza dei vettori dei parametri non
+controllata. & da applicare \\
+A10 & \file{gazebo.launch.py:156--157} & \fn{start\_simulation.py} parte anche se lo spawn fallisce. & da applicare \\
+A11 & \file{mission\_coordinator.py:212--215} & \fn{let\_go} può leggere uno stato \fn{detached} vecchio. & da
+applicare \\
+A12 & \file{maps/arena\_old.yaml:1} & Carica \file{arena.pgm} invece di \file{arena\_old.pgm}. & da applicare \\
+A13 & \file{explore.launch.py:83--86} & ``Map saved'' anche se \fn{map\_saver\_cli} fallisce. & da applicare \\
+A14 & \file{mission\_coordinator.py:89--93} & Dopo il timeout non attende la fine del goal cancellato. & da applicare \\
+A15 & \file{wall\_detector\_node.cpp:414} & Il \fn{break} salta i controlli ``da lontano'' degli oggetti seguenti. &
+da applicare \\
+A16 & \file{mission\_coordinator.py:278--284} & Con \param{retries} 0, \fn{NameError}. & da applicare \\
+A17 & \file{mission\_coordinator.py:353--355} & Log ``no removable obstacle'' anche per altri fallimenti. & da
+applicare \\
+A18 & \file{laser\_align\_node.cpp:401, 451} & Muro perso durante il moto: nessun \param{lost\_timeout} (da verificare
+in simulazione). & da applicare \\
+A19 & \file{ros2\_kdl\_node.cpp:311} & Quaternione del goal non normalizzato. & da applicare \\
+\bottomrule
+\end{longtable}
+
+\subsection{Snellimenti e commenti}
+\begin{longtable}{L{0.6cm}L{4.5cm}L{7.5cm}L{1.6cm}}
+\toprule \textbf{Id} & \textbf{File} & \textbf{Problema} & \textbf{Stato} \\ \midrule \endhead
+S1 & \file{kdl\_control.*} & Una sola funzione: formula nel nodo, file eliminabili. & da applicare \\
+S2 & \file{kdl\_planner.*} & \fn{accDuration\_} e \fn{trajectory\_point::acc} mai usati. & da applicare \\
+S3 & \file{kdl\_robot.*}, \file{ros2\_kdl\_node.cpp:158--159} & \fn{addEE} con identità e \fn{changeRefPoint}
+superflui. & da applicare \\
+S4 & \file{ros2\_kdl\_node.cpp} & Licenza dell'esempio KDL, \fn{using namespace KDL}, \fn{t\_ = 0} inutili. & da
+applicare \\
+S5 & \file{kdl\_param.yaml}, \file{mission.yaml} & Deposito definito due volte. & da applicare \\
+S6 & \file{kdl\_param.yaml}, \file{mission.yaml} & Default ripetuti tra codice e YAML. & da applicare \\
+S7 & \file{wall\_detector\_node.cpp:239--245} & Prodotti srotolati giustificati da una build senza ottimizzazioni;
+\topic{wall\_detector/top} senza lettori. & da applicare \\
+S8 & \file{husky\_ur\_control/CMakeLists.txt} & \fn{urdf} e PCL \fn{features} non usati. & da applicare \\
+S9 & \file{husky\_ur\_navigation/CMakeLists.txt} & \fn{find\_package} ripetuti; manca \fn{ament\_cmake}. & da
+applicare \\
+S10 & \file{blocked\_passage.py}, \file{mission\_coordinator.py} & Callback che salvano solo il messaggio. & da
+applicare \\
+S11 & \file{explore\_arena.py:57} & Reimplementa \fn{yaw\_of}. & da applicare \\
+S12 & \file{slam.yaml:18--24} & Blocco commentato di un altro progetto; \param{debug\_logging} true. & da applicare \\
+S13 & \file{sensors.urdf.xacro:93--97}, \file{localization.yaml} & Rumore delle accelerazioni IMU e rimozione della
+gravità senza effetto. & da applicare \\
+S14 & \file{Dockerfile} & Pacchetti e variabili rimasti dal corso. & da applicare \\
+C & vari & Commenti superati: \file{aruco\_grasp\_node.cpp:3}, \file{sensors.urdf.xacro:13},
+\file{gripper.urdf.xacro:48--49}, \file{mission.yaml:7, 40}, \file{kdl\_param.yaml:7--9},
+\file{husky\_navigation.launch.py:11}, descrizioni di \param{world}. & da applicare \\
+D & vari & Codice duplicato: yaw da quaternione (tre versioni), \fn{lookup\_pose}, \fn{param}, frame di deposito,
+elenco dei muri del mondo. & facoltativo \\
+\bottomrule
+\end{longtable}
+
+\subsection{Limiti di progetto}
+Non sono errori di codice e sono descritti nel capitolo ``Limiti e sviluppi'' della relazione: successo di
+\fn{MoveArm} a fine riferimento, senza assestamento (B1); durata fissa delle traiettorie (B2); TF letta all'ultimo
+istante invece che al timestamp del sensore (B3); errore di yaw di AMCL dopo lo Spin, aperto (B4); recovery di Nav2
+interpretata come blocco, valida con un solo percorso (B5).

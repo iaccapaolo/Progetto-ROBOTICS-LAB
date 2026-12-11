@@ -1,63 +1,15 @@
-% Documentazione tecnica del progetto Robotics Lab 2026
-% Compilazione: latexmk -pdf main.tex   (oppure pdflatex main.tex due volte)
+% Relazione del progetto Robotics Lab 2026
+% Compilazione: latexmk -pdf main.tex
 
 \documentclass[11pt,a4paper]{report}
-
-\usepackage[utf8]{inputenc}
-\usepackage[T1]{fontenc}
-\usepackage[italian]{babel}
-\usepackage{lmodern}
-\usepackage[margin=2.5cm]{geometry}
-\usepackage{amsmath,amssymb}
-\usepackage{booktabs}
-\usepackage{tabularx}
-\usepackage{longtable}
-\usepackage{xcolor}
-\usepackage{listings}
-\usepackage{tikz}
-\usetikzlibrary{positioning,arrows.meta,shapes.geometric,calc}
-\usepackage{enumitem}
-\usepackage[hidelinks]{hyperref}
-
-% Stile del codice
-\definecolor{codebg}{gray}{0.95}
-\definecolor{codecomment}{rgb}{0.25,0.45,0.25}
-\definecolor{codekw}{rgb}{0.1,0.2,0.6}
-\lstset{
-  basicstyle=\ttfamily\small,
-  backgroundcolor=\color{codebg},
-  commentstyle=\color{codecomment},
-  keywordstyle=\color{codekw}\bfseries,
-  frame=single,
-  rulecolor=\color{gray},
-  breaklines=true,
-  columns=fullflexible,
-  keepspaces=true,
-  showstringspaces=false,
-  numbers=none,
-  captionpos=b
-}
-\lstdefinelanguage{yaml}{
-  morecomment=[l]{\#},
-  sensitive=true
-}
-
-\newcommand{\file}[1]{\texttt{#1}}
-\newcommand{\topic}[1]{\texttt{#1}}
-\newcommand{\pinv}{^{\dagger}}
-\newcommand{\fn}[1]{\texttt{#1}}
-% Long names of files, topics and functions: allow a line break after each underscore
-\DeclareRobustCommand{\_}{\textunderscore\allowbreak}
+\input{preamble}
 
 \title{\textbf{Wall-Clearing Mobile Manipulator}\\[0.5em]
-\large Documentazione tecnica del progetto finale\\
+\large Relazione del progetto finale\\
 Robotics Lab 2026 --- Prof.\ Mario Selvaggio\\
 Universit\`a degli Studi di Napoli Federico II}
 \author{Paolo Iaccarino}
-\date{Stato: fasi 0--6.4 completate, altre estensioni in corso}
-
-% Long \texttt names (topics, files) cannot be hyphenated: allow wider spacing
-\setlength{\emergencystretch}{3em}
+\date{\today}
 
 \begin{document}
 
@@ -67,31 +19,31 @@ Universit\`a degli Studi di Napoli Federico II}
 \input{sections/01_introduzione}
 \input{sections/02_ambiente}
 \input{sections/03_modello}
-\input{sections/03b_modelli_matematici}
-\input{sections/04_avvio}
-\input{sections/05_controllo}
-\input{sections/06_traiettoria}
-\input{sections/06b_presa}
-\input{sections/06c_visione}
-\input{sections/06d_navigazione}
-\input{sections/06e_integrazione}
-\input{sections/06f_odometria}
-\input{sections/06g_senza_mappa}
-\input{sections/06h_visione_senza_marker}
-\input{sections/06i_piu_muri}
-\input{sections/07_risultati}
-\input{sections/08_sviluppi}
+\input{sections/04_modelli_matematici}
+\input{sections/05_avvio}
+\input{sections/06_controllo_braccio}
+\input{sections/07_visione_presa}
+\input{sections/08_odometria}
+\input{sections/09_navigazione}
+\input{sections/10_missione}
+\input{sections/11_risultati}
+\input{sections/12_limiti_sviluppi}
 
 \begin{thebibliography}{9}
 \bibitem{basiri2021} M.~Basiri, J.~Gon\c{c}alves, J.~Rosa, A.~Vale, P.~Lima,
   \emph{An autonomous mobile manipulator to build outdoor structures consisting
   of heterogeneous brick patterns}, SN Applied Sciences 3:558, 2021,
   doi:10.1007/s42452-021-04506-7.
+\bibitem{siciliano2009} B.~Siciliano, L.~Sciavicco, L.~Villani, G.~Oriolo,
+  \emph{Robotics: Modelling, Planning and Control}, Springer, 2009.
+\bibitem{ros2actions} Open Robotics, \emph{ROS~2 Humble documentation:
+  Understanding actions; Writing an action server and client (C++)},
+  \url{https://docs.ros.org/en/humble/Tutorials/Intermediate/Writing-an-Action-Server-Client/Cpp.html}.
 \end{thebibliography}
 
 \appendix
-\input{sections/A_file}
-\input{sections/B_uso}
+\input{sections/A_uso}
+\input{sections/B_file}
 \input{sections/C_origine}
 
 \end{document}

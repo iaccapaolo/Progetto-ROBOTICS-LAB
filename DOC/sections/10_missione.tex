@@ -1,0 +1,319 @@
+\chapter{La missione}
+\label{ch:missione-muri}
+
+La missione mette insieme i sottosistemi dei capitoli precedenti: la base
+parte verso un goal, trova il passaggio chiuso da un muro rosso, si mette di
+fronte al muro, il braccio lo prende e lo posa accanto alla base, e la base
+riparte, fino al goal, rimuovendo tutti i muri che incontra. Un nodo,
+\file{husky\_ur\_navigation/scripts/mission\_coordinator.py}, esegue la
+sequenza chiamando le action dei sottosistemi; un launch,
+\file{mission.launch.py}, avvia tutto.
+
+\section{Le action}
+\label{sec:mis-action}
+
+Un moto del braccio, un allineamento o un passo della presa durano secondi,
+possono fallire e devono poter essere fermati. Un'action ROS~2 ha per questo
+un \emph{goal}, un \emph{feedback} durante l'esecuzione e un \emph{risultato}
+alla fine, e il client pu\`o annullarla. Un topic non direbbe al mittente se il
+comando \`e stato eseguito; un service bloccherebbe il chiamante senza
+feedback. Prima delle action i comandi si mandavano a tempo, e con la
+simulazione pi\`u lenta del tempo reale arrivavano durante il moto precedente
+e venivano rifiutati.
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{l>{\raggedright\arraybackslash}p{2.9cm}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Action} & \textbf{Server} & \textbf{Goal} & \textbf{Risultato} \\
+\midrule
+\texttt{MoveArm} & \texttt{ros2\_kdl\_node}, \topic{/arm/move\_arm} & posa del punto di presa in \texttt{arm\_base\_link} & esito, messaggio, errore finale \\
+\texttt{GraspStep} & \texttt{aruco\_grasp\_node}, \topic{/arm/grasp\_step} & comando, lato del deposito & esito, messaggio \\
+\texttt{AlignBase} & \texttt{laser\_align\_node}, \topic{/platform/align\_base} & distanza della faccia, punto del muro (facoltativo) & esito, messaggio, distanza raggiunta, errore di imbardata \\
+\texttt{NavigateToPose}, \texttt{Spin} & Nav2 & posa in \texttt{map}; angolo & stato del goal \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Le interfacce del progetto sono nel pacchetto \texttt{husky\_ur\_interfaces},
+con la struttura di \texttt{ros2\_package\_interfaces} del corso: servono a tre
+pacchetti, quindi stanno in un pacchetto separato.
+
+\paragraph{Ciclo di vita di un goal.} Il server accetta o rifiuta subito il
+goal; un goal rifiutato non ha risultato, e il motivo \`e solo nel log del
+server. I server del progetto accettano un goal alla volta e rifiutano solo ci\`o
+che \`e sbagliato in s\'e (comando sconosciuto, distanza sotto il minimo, posa
+oltre la portata); i controlli che dipendono dallo stato del robot avvengono
+dopo l'accettazione e chiudono il goal con \fn{abort} e un messaggio, che il
+client riceve. Un goal accettato finisce con \fn{succeed}, \fn{abort} o
+\fn{canceled} (su richiesta del client). I server seguono il tutorial di
+ROS~2 sulle action~\cite{ros2actions}, ma senza il thread di esecuzione: il ciclo esiste
+gi\`a (il passo di controllo in \texttt{ros2\_kdl\_node}, la callback della
+scansione in \texttt{laser\_align\_node}, le callback di moti e pinza in
+\texttt{aruco\_grasp\_node}), e l'executor a un thread esegue una callback
+alla volta, senza variabili condivise da proteggere.
+
+\paragraph{Lato client.} Il coordinatore manda ogni goal con
+\fn{run\_action}: \fn{send\_goal\_async}, attesa della risposta (5~s) e poi del
+risultato con \fn{rclpy.spin\_until\_future\_complete} e un timeout, lo stesso
+meccanismo che \texttt{BasicNavigator} usa per Nav2. Se il tempo scade annulla
+il goal. Un passo \`e riuscito solo con stato \texttt{SUCCEEDED} e
+\texttt{success} vero. I timeout sono \param{align\_timeout} (60~s) per
+l'allineamento e \param{step\_timeout} (30~s) per un moto del braccio o un
+passo della presa.
+
+\section{La sequenza}
+\label{sec:mis-sequenza}
+
+\texttt{MissionCoordinator} eredita da \texttt{BlockedPassageNavigator}
+(sezione~\ref{sec:nav-bloccato}), quindi da \texttt{BasicNavigator}: mappa,
+muri ricordati, riconoscimento del blocco e navigazione sono gli stessi. La
+missione \`e una sequenza con pochi ripieghi, non una macchina a stati: Basiri
+et al.~\cite{basiri2021} usano SMACH, che servirebbe con molti rami e recuperi
+diversi.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners, align=center, font=\small, minimum height=8mm, text width=3.5cm},
+  act/.style={box, fill=blue!8},
+  arr/.style={-{Stealth}, thick},
+  lbl/.style={font=\scriptsize, align=center}]
+  \node[act] (travel) at (0, 0) {braccio al trasporto\\\texttt{MoveArm}};
+  \node[box] (scan) at (0, -1.5) {giro iniziale \texttt{Spin}\\(solo senza mappa)};
+  \node[box] (nav) at (0, -3.0) {navigazione al goal\\\fn{navigate\_to}};
+  \node[box, fill=green!10] (done) at (0, -4.7) {goal raggiunto};
+  \node[box] (obst) at (5.0, -3.0) {ostacolo da rimuovere\\\fn{check\_obstacle}};
+  \node[box] (appr) at (5.0, -1.5) {punto davanti al muro, \texttt{Spin} verso il muro (senza mappa)};
+  \node[act] (align) at (5.0, 0) {allineamento\\\texttt{AlignBase}};
+  \node[box] (side) at (10.0, 0) {lato del deposito\\(dalla mappa)};
+  \node[act] (pick) at (10.0, -1.5) {osservazione e presa\\\texttt{MoveArm}, \texttt{GraspStep}};
+  \node[act] (place) at (10.0, -3.0) {\texttt{place}, \texttt{lower}, \texttt{release}};
+  \node[act] (back) at (10.0, -4.5) {osservazione, trasporto};
+  \node[box] (clear) at (5.0, -4.5) {muro ricordato come posato, costmap pulite};
+  \draw[arr] (travel) -- (scan);
+  \draw[arr] (scan) -- (nav);
+  \draw[arr] (nav) -- node[lbl, right] {raggiunto} (done);
+  \draw[arr] (nav) -- node[lbl, above] {bloccato} (obst);
+  \draw[arr] (obst) -- (appr);
+  \draw[arr] (appr) -- (align);
+  \draw[arr] (align) -- (side);
+  \draw[arr] (side) -- (pick);
+  \draw[arr] (pick) -- node[lbl, right] {muro\\sollevato} (place);
+  \draw[arr] (pick.east) -- ++(0.5, 0) node[lbl, right] {nuovo\\tentativo} -- ++(0, 0.5) -- ++(-0.5, 0);
+  \draw[arr] (place) -- (back);
+  \draw[arr] (back) -- (clear);
+  \draw[arr] (clear.west) -- ++(-1.0, 0) |- ([yshift=-2mm]nav.east);
+\end{tikzpicture}
+\caption{Sequenza della missione. In blu i passi eseguiti con le action del
+progetto. Ogni passo fallito ferma la missione, salvo i ripieghi descritti nel
+testo.}
+\label{fig:mis-sequenza}
+\end{figure}
+
+\begin{enumerate}
+  \item \textbf{Attesa.} Il coordinatore aspetta Nav2
+        (\fn{waitUntilNav2Active}) e i tre server delle action; non ha un
+        ritardo suo.
+  \item \textbf{Braccio al trasporto}: telecamera in avanti, per vedere i muri
+        da lontano (sezione~\ref{sec:nav-braccio}).
+  \item \textbf{Giro iniziale}, solo senza mappa: la base ruota sul posto di
+        \param{initial\_scan} ($2\pi$) con \texttt{Spin}. Il lidar vede solo il
+        semipiano anteriore e le costmap senza mappa contengono solo ci\`o che
+        ha visto: senza il giro, alla prima curva il percorso sembrava bloccato
+        da pareti appena scoperte e Nav2 tornava indietro. Con il giro il primo
+        percorso conosce gi\`a i dintorni, fino a 10~m. Un giro non completato
+        d\`a solo un avviso.
+  \item \textbf{Navigazione} verso il goal finale con \fn{navigate}
+        (sezione~\ref{sec:nav-bloccato}), ripetuta fino a \param{retries} (3)
+        volte se Nav2 fallisce senza un muro in vista: senza mappa il planner
+        pu\`o arrendersi a uno spigolo mentre la mappa viene corretta.
+  \item \textbf{Passaggio bloccato}: il coordinatore cerca l'ostacolo da
+        rimuovere con \fn{check\_obstacle}. Con la mappa salvata, se non ne trova
+        e un muro \`e gi\`a stato rimosso, rimanda il goal e lascia che Nav2
+        prosegua con i suoi recuperi (per esempio per uscire dal passaggio con
+        il muro posato accanto); prima di ogni rimozione la causa del recupero
+        \`e ignota e la missione si ferma. Dopo \param{max\_walls} (5) muri
+        rimossi un nuovo blocco ferma la missione.
+  \item \textbf{Davanti al muro}, senza mappa: se il muro \`e oltre
+        \param{align\_range} (2~m), Nav2 porta la base al punto lungo la normale
+        (sezione~\ref{sec:nav-avvicinamento}); se non ci riesce l'allineamento
+        parte da dove si trova la base. Poi \texttt{Spin} verso il muro, se \`e
+        a pi\`u di 0{,}5~rad dalla direzione della base.
+  \item \textbf{Allineamento} con \texttt{AlignBase}, faccia a
+        \param{target\_distance} (0{,}75~m). Senza mappa il goal porta nel campo
+        \texttt{wall\_hint} la posizione del muro in \texttt{map}, cos\`i il
+        muro si trova nella scansione ovunque sia attorno alla base. Con la
+        mappa salvata la base si \`e fermata con il muro davanti, e il muro si
+        cerca nel cono anteriore.
+  \item \textbf{Rimozione} (\fn{remove\_wall}), descritta nelle sezioni
+        seguenti: lato del deposito, osservazione, presa con verifica,
+        deposito, rilascio, braccio di nuovo al trasporto.
+  \item \textbf{Ripartenza}: il muro posato viene ricordato
+        (\fn{wall\_placed}), le costmap vengono pulite (\fn{clearAllCostmaps}),
+        perch\'e il muro tolto vi resta segnato, e si torna al punto 4.
+\end{enumerate}
+
+\section{Presa con verifica}
+\label{sec:mis-presa}
+
+Con la base allineata il braccio va nella posa di osservazione e il
+coordinatore esegue \fn{pick\_up}:
+\begin{enumerate}
+  \item memorizza la faccia del muro dalla scansione: tra i segmenti di
+        \topic{/wall\_segments}, quello pi\`u vicino al punto a 0{,}75~m davanti
+        alla base, entro 0{,}3~m. La base non si muove fino al deposito,
+        quindi la posizione nel suo frame resta valida;
+  \item \texttt{approach} e \texttt{grasp}, ciascuno fino a \param{retries}
+        tentativi con un secondo di pausa: \texttt{approach} pu\`o fallire se
+        il rilevatore non ha ancora una stima appena finito il moto,
+        \texttt{grasp} finisce con \texttt{success} falso se il muro si \`e
+        mosso e \`e stato fatto un nuovo avvicinamento;
+  \item \texttt{attach} e \texttt{lift};
+  \item \textbf{verifica del sollevamento}: aspetta una scansione successiva al
+        sollevamento (al pi\`u 5~s) e cerca un segmento entro
+        \param{lift\_check\_distance} (10~cm) dalla faccia memorizzata.
+\end{enumerate}
+La verifica usa un sensore diverso da quello che ha guidato la presa. Il piano
+di scansione \`e a 0{,}22~m da terra e il muro sollevato di 0{,}35~m ne esce:
+se la faccia \`e ancora nella scansione, il muro \`e rimasto a terra (il magnete
+non ha tenuto, o il muro \`e scivolato). Senza la faccia nella scansione prima
+della presa la verifica viene saltata, con un avviso; senza una scansione
+nuova entro 5~s viene considerata superata, con un avviso.
+
+Se la presa fallisce (passo fallito o muro rimasto a terra), \fn{let\_go}
+manda comunque lo sgancio a \file{magnet\_gripper.py}, che lo ignora se non
+tiene nulla (lo stato \texttt{attached} pu\`o arrivare un attimo dopo la fine
+del passo), aspetta \texttt{detached} al pi\`u 3~s e riporta il braccio
+nell'osservazione, da dove la presa si ripete. In tutto i tentativi sono
+\param{retries}.
+
+\section{Deposito}
+\label{sec:mis-deposito}
+
+\paragraph{Lato.} Il muro viene posato accanto alla base, nei punti
+simmetrici $(-0{,}10;\ \pm 0{,}65)$~m di \texttt{arm\_base\_link}, ruotato di
+$\pm 90^\circ$: a sinistra o a destra. Prima della presa, con la base gi\`a
+allineata, \fn{deposit\_side} legge \topic{/map} (dello SLAM o salvata) e la
+posa di \texttt{arm\_base\_link} in \texttt{map}, e per ciascun lato calcola il
+rettangolo del muro posato ($0{,}10 \times 0{,}40$~m, \param{wall\_size}):
+centro $c$ e imbardata $\psi_b \pm \psi_d$. La distanza di un punto $q$ dal
+rettangolo, con $(d_x, d_y)$ le coordinate di $q - c$ negli assi del muro
+posato e $(h_x, h_y)$ i semilati, \`e
+\begin{equation}
+  \delta(q) = \sqrt{\max(|d_x| - h_x,\ 0)^2 + \max(|d_y| - h_y,\ 0)^2},
+\end{equation}
+nulla dentro il rettangolo. Per ciascun lato il coordinatore ricava:
+\begin{itemize}
+  \item lo spazio libero, la distanza minima dalle celle occupate (valore
+        $\ge 65$, la soglia di \texttt{map\_saver}) e dai muri gi\`a posati,
+        che la mappa salvata non contiene e che il coordinatore ricorda a parte
+        (come punti, con mezzo lato lungo di ingombro);
+  \item il numero di celle sconosciute entro \param{deposit\_margin} (0{,}15~m) dal
+        rettangolo.
+\end{itemize}
+Un lato \`e valido se lo spazio \`e almeno \param{deposit\_margin}. Tra i lati
+validi vince, in ordine, quello senza celle sconosciute vicine, poi quello con pi\`u
+spazio fino a \param{deposit\_room} (1~m), oltre il quale lo spazio conta allo
+stesso modo, poi il lato preferito \param{deposit\_side} (sinistra). Se nessun
+lato \`e valido la missione si ferma invece di posare il muro su un ostacolo.
+Si legge solo il quadrato di mappa attorno a ciascun deposito, di semilato
+$\sqrt{h_x^2 + h_y^2} + \max(\text{deposit\_room}, \text{deposit\_margin})$:
+una cella più lontana non può cambiare la scelta, e le decisioni sono le
+stesse del calcolo su tutta la mappa, in un tempo molto minore
+(sezione~\ref{sec:ris-validita}).
+
+\paragraph{Posa e rilascio.} Il lato passa al passo \texttt{place} nel campo
+\texttt{side} di \texttt{GraspStep}; seguono \texttt{lower} e, prima del
+rilascio, la lettura da TF della posizione di \texttt{arm\_grasp\_point} in
+\texttt{map}: \`e dove il muro rester\`a, e serve a ignorarlo nelle
+osservazioni successive. Dopo \texttt{release} il braccio torna al trasporto
+passando per l'osservazione.
+
+\section{Il launch}
+\label{sec:mis-launch}
+
+\file{launch/mission.launch.py} include \file{husky\_ur\_kdl.launch.py}
+(simulazione, controllo del braccio, rilevatori, nodo di presa) e, dopo
+\param{nav\_delay} secondi (\texttt{TimerAction}), la navigazione,
+\texttt{laser\_align\_node} (con \topic{cmd\_vel} rimappato sull'ingresso di
+\texttt{twist\_mux} dell'allineamento e \topic{scan} su
+\topic{/platform/scan}) e il coordinatore.
+
+Gli argomenti del launch, con i default, sono nella tabella
+dell'appendice~\ref{sec:uso-missione}; i mondi nella sezione~\ref{sec:mondi}.
+Alcune scelte:
+
+\begin{itemize}
+  \item \textbf{\param{obstacle\_check}} del coordinatore non \`e un argomento:
+        il launch lo ricava da \param{use\_slam} (\texttt{camera} con lo SLAM,
+        \texttt{map} senza), perch\'e il criterio dipende solo dalla presenza di
+        una mappa.
+  \item \textbf{\param{wall\_detection}} va invece scelto con il mondo: i muri
+        di \texttt{office} e \texttt{warehouse} non hanno marker, e serve
+        \texttt{depth}.
+  \item \textbf{I goal} vanno scritti con il punto decimale (\texttt{6.0}, non
+        \texttt{6}): i parametri sono dichiarati \texttt{double}, e un intero
+        verrebbe rifiutato.
+  \item \textbf{Ritardo.} Gazebo parte in pausa e si avvia dopo l'attivazione
+        dei controller e lo sgancio dei muri dalla pinza. Partendo insieme alla
+        simulazione, AMCL e le costmap cercherebbero scansioni e trasformate che
+        non esistono ancora.
+  \item \textbf{Gruppo con ambito.} La simulazione \`e in un
+        \texttt{GroupAction} con \texttt{scoped=True}. In Humble un
+        \texttt{IncludeLaunchDescription} non isola le configurazioni:
+        \file{husky\_ur\_kdl.launch.py} dichiara \param{params\_file} =
+        \file{kdl\_param.yaml}, lo stesso nome dell'argomento di
+        \file{husky\_navigation.launch.py}, e Nav2 riceveva i parametri del
+        braccio (``No critics defined for FollowPath''). Il file dei parametri
+        di Nav2 \`e anche passato esplicitamente.
+\end{itemize}
+
+\section{Parametri del coordinatore}
+\label{sec:mis-parametri}
+
+\file{config/mission.yaml}; il goal finale e \param{obstacle\_check} arrivano
+dal launch.
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{ll>{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Parametro} & \textbf{Valore} & \textbf{Significato} \\
+\midrule
+\param{target\_distance} & 0{,}75~m & faccia del muro dal centro della base dopo l'allineamento \\
+\param{align\_timeout}, \param{step\_timeout} & 60, 30~s & allineamento; moto del braccio o passo della presa \\
+\param{retries} & 3 & tentativi di navigazione, \texttt{approach}, \texttt{grasp} e presa intera \\
+\param{lift\_check\_distance} & 0,10~m & faccia ancora così vicina dopo il sollevamento: muro a terra (default del codice, non in \file{mission.yaml}) \\
+\param{map\_tolerance} & 0{,}15~m & celle cos\`i vicine a una parete mappata sono la parete \\
+\param{min\_cells} & 3 & celle per accettare un ostacolo (mappa salvata) \\
+\param{wall\_timeout} & 10~s & recupero di Nav2: conta un muro visto da cos\`i poco \\
+\param{wall\_range} & 8{,}0~m & distanza massima tra base e muro visto \\
+\param{match\_distance} & 0{,}5~m & stesso muro (scansione e telecamera, rivisto, posato) \\
+\param{max\_walls} & 5 & muri rimossi al massimo \\
+\param{align\_range} & 2{,}0~m & allineamento da qui; oltre, prima il punto davanti al muro \\
+\param{initial\_scan} & 6{,}2832~rad & giro iniziale senza mappa (0: nessuno) \\
+\param{approach\_distance} & 1{,}5~m & punto davanti al muro \\
+\param{approach\_min\_distance} & 1{,}0~m & punto pi\`u vicino, senza spazio pi\`u lontano \\
+\param{turn\_radius} & 0{,}70~m & spazio per ruotare sul posto \\
+\param{face\_tolerance} & 0{,}5~rad & oltre, la base si gira verso il muro (default del codice) \\
+\param{deposit\_position} & $[-0{,}10;\ 0{,}65]$~m & deposito sinistro in \texttt{arm\_base\_link} \\
+\param{deposit\_yaw} & 1{,}5708~rad & imbardata del muro posato a sinistra \\
+\param{wall\_size} & $[0{,}10;\ 0{,}40]$~m & muro visto dall'alto \\
+\param{deposit\_side} & \texttt{left} & lato preferito \\
+\param{deposit\_margin} & 0{,}15~m & spazio minimo attorno al muro posato \\
+\param{deposit\_room} & 1{,}0~m & oltre questo spazio i lati valgono uguale \\
+\param{poses.observation} & $(0{,}62;\ 0;\ 0{,}40)$, $(0, \pi, 0)$ & posa di osservazione \\
+\param{poses.travel} & $(0{,}40;\ 0;\ 0{,}45)$, $(0;\ 1{,}9208;\ 0)$ & posa di trasporto \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Le pose del braccio hanno posizione e orientamento come rollio, beccheggio,
+imbardata; il coordinatore calcola il quaternione
+$q = q_z(\psi)\,q_y(\theta)\,q_x(\varphi)$, la convenzione di \fn{setRPY} e
+degli RPY di KDL. La pinza verso il basso, $(0, \pi, 0)$, \`e
+$q = (0, 1, 0, 0)$.
+
+\paragraph{Esito.} Le prove della missione nei diversi mondi sono nella
+sezione~\ref{sec:ris-missione}; i limiti (ogni muro rosso entro 8~m è un
+blocco, un solo ostacolo nuovo alla volta con la mappa salvata, nessuna
+strategia alternativa al primo errore) nel capitolo~\ref{ch:limiti}.

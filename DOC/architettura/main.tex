@@ -1,0 +1,723 @@
+% Architettura del codice: riferimento statico di pacchetti, nodi, interfacce e configurazione.
+% Compilazione: latexmk -pdf main.tex
+\documentclass[11pt,a4paper]{article}
+\input{../preamble}
+
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\setlist{itemsep=1pt,topsep=3pt}
+
+\title{\textbf{Architettura del codice}\\[0.4em]\large Wall-Clearing Mobile Manipulator (Husky A200 + UR5e)}
+\author{Paolo Iaccarino}
+\date{Dicembre 2026}
+
+\begin{document}
+\maketitle
+\tableofcontents
+
+%=====================================================================
+\section{Scopo del documento}
+%=====================================================================
+Questo documento è il riferimento \emph{statico} del codice in \file{src/}: quali pacchetti e file esistono, quali nodi
+girano, con quali classi, funzioni, parametri, topic, azioni e frame, e che cosa configura ogni file YAML. Non descrive
+i modelli matematici né i risultati, che sono nella relazione (\file{DOC/main.pdf}), né l'ordine in cui le cose
+accadono a tempo di esecuzione, che è nel documento sul flusso (\file{DOC/workflow/main.pdf}). L'ultima sezione
+riassume la revisione del codice.
+
+Piattaforma: ROS~2 Humble, Gazebo Fortress (\fn{ign}, \fn{ros\_gz}), \fn{ros2\_control}, Nav2, \fn{slam\_toolbox},
+AMCL, \fn{robot\_localization}, \fn{twist\_mux}, \fn{aruco\_ros}, PCL. Tutto gira nel container Docker
+\fn{rl\_project\_cont}, dove \file{src/} è montata come \file{/home/user/ros2\_ws/src}. I valori riportati sono quelli
+del codice attuale; dove un default nel codice differisce dal valore nello YAML caricato dal launch, sono indicati
+entrambi.
+
+%=====================================================================
+\section{Architettura in sintesi}
+%=====================================================================
+\subsection{Pacchetti}
+\begin{center}
+\begin{tabularx}{\textwidth}{L{4.2cm}Y}
+\toprule
+\textbf{Pacchetto} & \textbf{Responsabilità} \\
+\midrule
+\file{husky\_ur\_interfaces} & Le tre azioni del progetto: \fn{MoveArm}, \fn{GraspStep}, \fn{AlignBase}. Nessun codice. \\
+\file{husky\_ur\_description} & Modello del robot (xacro), mondi e modelli Gazebo, bridge ROS--Gazebo, controllori
+\fn{ros2\_control}, EKF, \fn{twist\_mux}, gripper magnetico simulato, avvio ordinato della simulazione. \\
+\file{husky\_ur\_control} & Braccio: libreria KDL ridotta, nodo di controllo (server \fn{MoveArm}), sequenza di presa
+(server \fn{GraspStep}), visione senza marker (PCL). \\
+\file{husky\_ur\_navigation} & Base e missione: Nav2, AMCL o SLAM, allineamento laser (server \fn{AlignBase}),
+rilevamento del passaggio bloccato, coordinatore della missione, esplorazione per la mappa salvata. \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Le dipendenze vanno in un solo verso: \file{husky\_ur\_navigation} include i launch di \file{husky\_ur\_control}, che
+include quelli di \file{husky\_ur\_description}; tutti usano \file{husky\_ur\_interfaces}. Così ogni livello si
+può avviare e provare da solo (solo simulazione, simulazione con braccio, missione completa).
+
+\subsection{Nodi}
+\begin{longtable}{L{3.5cm}L{2.4cm}L{8.8cm}}
+\toprule
+\textbf{Nodo (eseguibile)} & \textbf{Pacchetto} & \textbf{Responsabilità} \\
+\midrule
+\endhead
+\fn{ros2\_kdl\_node} & control (C++) & Controllo in coppia del braccio: retta cartesiana, CLIK, dinamica inversa nello
+spazio dei giunti; server \fn{/arm/move\_arm}. \\
+\fn{aruco\_grasp\_node} & control (C++) & Un passo della presa per goal (server \fn{/arm/grasp\_step}); client di
+\fn{MoveArm}, richieste al gripper. \\
+\fn{wall\_detector\_node} & control (C++) & Posa del muro dalla camera di profondità del polso (dall'alto) e muri
+rossi visti da lontano. \\
+\fn{laser\_align\_node} & navigation (C++) & Segmenti del lidar lunghi come il muro; server
+\fn{/platform/align\_base}. \\
+\fn{mission\_coordinator.py} & navigation (Py) & Missione completa; eredita la navigazione e il rilevamento del
+blocco da \file{blocked\_passage.py}. \\
+\fn{blocked\_passage.py} & navigation (Py) & Usato come modulo dal coordinatore; da solo naviga fino al goal e si
+ferma al primo blocco. \\
+\fn{explore\_arena.py} & navigation (Py) & Percorso fisso nell'arena con SLAM, per salvare la mappa. \\
+\fn{magnet\_gripper.py} & description (Py) & Gripper unico verso gli altri nodi; inoltra attach/detach al giunto del
+muro sotto la pinza. \\
+\fn{start\_simulation.py} & description (Py) & Configura e attiva i controllori, stacca i muri, toglie la pausa a
+Gazebo; poi termina. \\
+\bottomrule
+\end{longtable}
+
+Nodi esterni avviati dai launch: \fn{robot\_state\_publisher}, Gazebo (\fn{ros\_gz\_sim}), \fn{create} (spawn),
+tre \fn{parameter\_bridge}, \fn{ekf\_node}, \fn{twist\_mux}, \fn{aruco\_single} (\fn{aruco\_ros}), i server di Nav2
+con \fn{map\_server} e AMCL oppure \fn{slam\_toolbox}, \fn{map\_saver\_cli}, RViz.
+
+\subsection{Diagramma}
+\begin{figure}[h]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  n/.style={draw,rounded corners,fill=blue!6,minimum width=2.9cm,minimum height=0.8cm,align=center,font=\scriptsize,inner sep=2pt},
+  ext/.style={draw,rounded corners,fill=gray!12,minimum width=2.9cm,minimum height=0.8cm,align=center,font=\scriptsize},
+  act/.style={-{Stealth},thick,red!70!black},
+  tp/.style={-{Stealth},blue!60!black},
+  lab/.style={font=\scriptsize,fill=white,inner sep=1pt}]
+\node[ext] (nav) at (1.5,0)    {Nav2\\AMCL o slam\_toolbox};
+\node[n]   (mc)  at (7.6,0)    {mission\_\\coordinator.py};
+\node[ext] (det) at (14.2,0)   {wall\_detector\_node\\o aruco\_single};
+\node[n]   (la)  at (1.7,-2.6) {laser\_align\_node};
+\node[n]   (ag)  at (11.2,-2.6){aruco\_grasp\_node};
+\node[ext] (mux) at (1.7,-5.2) {twist\_mux};
+\node[ext] (ekf) at (5.6,-5.2) {ekf\_node\\TF odom$\rightarrow$base\_link};
+\node[n]   (kdl) at (9.6,-5.2) {ros2\_kdl\_node};
+\node[n]   (mg)  at (14.2,-5.2){magnet\_gripper.py};
+\node[ext,minimum width=13cm] (gz) at (7.8,-7.6) {Gazebo + ros2\_control + ros\_gz\_bridge};
+
+\draw[act] (mc.west) -- node[lab,above=2pt,align=center]{NavigateToPose\\Spin} (nav.east);
+\draw[act] (6.4,-0.4) -- node[lab,pos=0.45]{AlignBase} (2.6,-2.2);
+\draw[tp]  (la.east) -| node[lab,pos=0.3]{/wall\_segments} (7.6,-0.4);
+\draw[act] (mc.south east) -- node[lab,pos=0.5]{GraspStep} (ag.north);
+\draw[act] (8.6,-0.4) -- node[lab,pos=0.72]{MoveArm} (8.6,-4.8);
+\draw[act] (ag.south) -- node[lab,pos=0.45]{MoveArm} (10.4,-4.8);
+\draw[tp]  (det.south) -- node[lab,pos=0.4]{wall\_pose} (ag.north east);
+\draw[tp]  (det.west) -- node[lab,above=2pt]{/wall\_detector/far} (mc.east);
+\draw[tp]  (ag.south east) -- node[lab,pos=0.5]{attach/detach} (mg.north);
+\draw[tp]  (la.south) -- node[lab]{cmd\_vel\_align} (mux.north);
+\draw[tp]  (nav.west) -- ++(-0.4,0) |- node[lab,pos=0.25]{/cmd\_vel} (mux.west);
+\draw[tp]  (mux.south) -- node[lab]{cmd\_vel\_unstamped} (1.7,-7.2);
+\draw[tp]  (3.6,-7.2) -- node[lab,pos=0.8]{/platform/scan} (3.6,-2.8) -- (3.2,-2.8);
+\draw[tp]  (5.6,-7.2) -- node[lab]{odom, imu} (ekf.south);
+\draw[tp,{Stealth}-{Stealth}] (kdl.south) -- node[lab]{effort / joint\_states} (9.6,-7.2);
+\draw[tp,{Stealth}-{Stealth}] (mg.south) -- node[lab]{wall\_$i$/\dots} (14.2,-7.2);
+\draw[tp]  (gz.east) -- (16.0,-7.6) -- node[lab,pos=0.5]{camera} (16.0,0) -- (det.east);
+\end{tikzpicture}}
+\caption{Nodi principali. Rosso: azioni (client $\rightarrow$ server); blu: topic. Non disegnati: lo stato del
+gripper (\topic{/arm/gripper/state}, letto da \fn{ros2\_kdl\_node}, \fn{aruco\_grasp\_node} e coordinatore), la
+scansione verso Nav2 e SLAM, la TF.}
+\end{figure}
+
+\subsection{Scelte di struttura}
+\begin{itemize}
+  \item \textbf{Tre livelli}: missione (coordinatore) $\rightarrow$ abilità (server d'azione) $\rightarrow$ controllo
+        (loop a frequenza di sensore). Le abilità durano secondi e possono fallire: un'azione dà accettazione,
+        feedback, esito con motivo e cancellazione, che il coordinatore usa per timeout e tentativi.
+  \item \textbf{Nessun thread di esecuzione nei server}: \fn{ros2\_kdl\_node} e \fn{laser\_align\_node} portano avanti
+        il goal nel callback del sensore (stati dei giunti, scansione), \fn{aruco\_grasp\_node} nei callback del client
+        \fn{MoveArm}. Un solo thread per nodo evita lock sullo stato condiviso.
+  \item \textbf{Sorgente della posa del muro intercambiabile}: \fn{aruco\_grasp\_node} legge il topic relativo
+        \topic{wall\_pose}, rimappato dal launch su ArUco o sul rilevatore di profondità, senza cambiare il codice.
+  \item \textbf{Comandi della base tramite \fn{twist\_mux}}: Nav2, allineamento e tastiera pubblicano su topic propri;
+        vince la priorità più alta tra quelli attivi, così nessuno sovrascrive l'altro.
+  \item \textbf{C++ per i loop, Python per la missione}: i loop a 333~Hz, le scansioni e le nuvole di punti sono in C++;
+        la missione è sequenziale e usa \fn{nav2\_simple\_commander}.
+\end{itemize}
+
+%=====================================================================
+\section{Pacchetto \file{husky\_ur\_interfaces}}
+%=====================================================================
+\file{action/MoveArm.action}, \file{action/GraspStep.action}, \file{action/AlignBase.action}, generati da
+\file{CMakeLists.txt} con \fn{rosidl\_generate\_interfaces}. I campi sono nella sezione~\ref{sec:azioni}.
+
+%=====================================================================
+\section{Pacchetto \file{husky\_ur\_description}}
+%=====================================================================
+\subsection{File}
+\begin{longtable}{L{4.6cm}L{10.2cm}}
+\toprule \textbf{File} & \textbf{Scopo} \\ \midrule \endhead
+\file{urdf/husky\_ur.urdf.xacro} & Assemblaggio: A200 di Clearpath (macro \fn{a200}), UR5e con prefisso \fn{arm\_} su
+\fn{default\_mount} ($x = 0.25$~m), sensori, gripper. Argomento \fn{walls}: nomi dei muri del mondo. \\
+\file{urdf/arm.ros2\_control.xacro} & Macro \fn{arm\_ros2\_control}: plugin \fn{ign\_ros2\_control/IgnitionSystem}, sei
+giunti con solo comando \fn{effort}, stati posizione/velocità/sforzo, posa iniziale (gomito piegato, pinza in basso). \\
+\file{urdf/sensors.urdf.xacro} & Sistemi Gazebo (Sensors, Imu, OdometryPublisher per \topic{platform/ground\_truth});
+macro \fn{front\_lidar} (gpu\_lidar 180°, 360 raggi, 10~Hz, 0.10--10~m), \fn{base\_imu} (100~Hz), \fn{wrist\_camera}
+(RGB-D $320\times240$, 10~Hz, FOV 1.204~rad). \\
+\file{urdf/gripper.urdf.xacro} & Macro \fn{magnet\_gripper}: disco di 2~cm su \fn{arm\_tool0}, frame
+\fn{arm\_grasp\_point} sulla faccia esterna; macro ricorsiva \fn{detachable\_walls}: un \fn{DetachableJoint} per muro,
+genitore \fn{arm\_wrist\_3\_link} (Gazebo fonde i link fissi). \\
+\file{config/controllers.yaml}, \file{localization.yaml}, \file{twist\_mux.yaml} & Vedi sezione~\ref{sec:config}. \\
+\file{launch/gazebo.launch.py} & Simulazione (dettagli sotto). \\
+\file{scripts/magnet\_gripper.py} & Nodo \fn{magnet\_gripper}. \\
+\file{scripts/start\_simulation.py} & Nodo \fn{simulation\_starter}. \\
+\file{worlds/*.sdf} & \fn{arena} (default, un muro), \fn{office} e \fn{office\_test} (due muri senza marker),
+\fn{warehouse}, \fn{wall} e \fn{wall\_plain} (solo braccio, un muro con/senza marker). \\
+\file{models/} & \fn{wall} (rosso, $0.40\times0.10$~m in pianta, alto 0.35~m, piastra di presa, marker ArUco 201),
+\fn{wall\_plain} (senza marker), arredi di ufficio e magazzino. \\
+\bottomrule
+\end{longtable}
+
+\subsection{\file{launch/gazebo.launch.py}}
+Argomenti: \param{world} (default \fn{arena}), \param{gz\_args} (\file{worlds/<world>.sdf}, senza \fn{-r}: Gazebo
+parte in pausa). Funzioni:
+\begin{itemize}
+  \item \fn{walls\_of(world\_file)}: nomi dei modelli inclusi che iniziano con \fn{wall\_}.
+  \item \fn{generate\_launch\_description()}: dichiara gli argomenti e rimanda a \fn{launch\_setup} con
+        \fn{OpaqueFunction}, perché il numero di giunti del gripper dipende dal mondo.
+  \item \fn{launch\_setup(context, pkg\_share)}: \fn{IGN\_GAZEBO\_RESOURCE\_PATH}, \fn{robot\_state\_publisher}
+        (xacro con \fn{walls}), \fn{gz\_sim}, spawn (\fn{create}, $z = 0.3$), bridge di clock, sensori e gripper,
+        \fn{magnet\_gripper.py}, \fn{ekf\_node}, \fn{twist\_mux}, e \fn{start\_simulation.py} all'uscita dello spawn.
+\end{itemize}
+
+\subsection{\fn{magnet\_gripper.py} --- classe \fn{MagnetGripper}}
+Un \fn{DetachableJoint} vincola un modello prefissato a qualsiasi distanza: il nodo sceglie il muro come farebbe un
+magnete. La verità di Gazebo serve solo a simulare la pinza, non a trovare i muri.
+\begin{itemize}
+  \item \fn{base\_callback}: posa vera della base. \fn{attach\_callback}: grasp point nel mondo (verità della base + TF
+        \fn{base\_link}$\rightarrow$\fn{arm\_grasp\_point}), muro col centro più vicino in pianta; attacca se entro
+        \param{max\_distance}, altrimenti rifiuta con un log. \fn{detach\_callback}: stacca il muro tenuto.
+        \fn{state\_callback}: ripubblica lo stato del solo muro tenuto.
+  \item Parametri: \param{walls} (\fn{['wall\_1']}; launch: muri del mondo), \param{max\_distance} 0.03~m,
+        \param{base\_frame} \fn{base\_link}, \param{gripper\_frame} \fn{arm\_grasp\_point}.
+  \item Sottoscrive \topic{/platform/ground\_truth}, \topic{/model/wall\_$i$/pose}, \topic{/arm/gripper/wall\_$i$/state},
+        \topic{/arm/gripper/attach}, \topic{/arm/gripper/detach}. Pubblica \topic{/arm/gripper/state},
+        \topic{/arm/gripper/wall\_$i$/attach}, \topic{/arm/gripper/wall\_$i$/detach}.
+\end{itemize}
+
+\subsection{\fn{start\_simulation.py} --- classe \fn{SimulationStarter}}
+Sostituisce gli spawner con attese fisse, che potevano attivare i controllori a simulazione già partita (braccio
+caduto): ogni passo avanza solo in base allo stato osservato.
+\begin{itemize}
+  \item \fn{call}: servizio di \fn{controller\_manager} con attesa di 2~s. \fn{wait\_until}: ripete un passo fino al
+        successo o a \param{timeout}. \fn{states}: stato dei controllori. \fn{configure}: una richiesta di load o
+        configure per volta. \fn{detach}: stacca i muri non ancora staccati. \fn{unpause}: \fn{ign service}
+        \fn{/world/<world>/control} con \fn{pause: false}. \fn{active}: tutti attivi. \fn{run}: configure, detach,
+        switch (inviato, non atteso), unpause, attesa dell'attivazione. Esce con codice 0 o 1.
+  \item Parametri: \param{world} (\fn{arena}), \param{walls}, \param{controllers} (launch:
+        \fn{joint\_state\_broadcaster}, \fn{platform\_velocity\_controller}, \fn{arm\_effort\_controller}),
+        \param{timeout} 60~s (tempo reale, per fase).
+  \item Usa i servizi \fn{/controller\_manager/\{list,load,configure,switch\}\_controller}; pubblica
+        \topic{/arm/gripper/wall\_$i$/detach}, sottoscrive \topic{/arm/gripper/wall\_$i$/state}.
+\end{itemize}
+
+%=====================================================================
+\section{Pacchetto \file{husky\_ur\_control}}
+%=====================================================================
+\subsection{File}
+\begin{longtable}{L{4.6cm}L{10.2cm}}
+\toprule \textbf{File} & \textbf{Scopo} \\ \midrule \endhead
+\file{include/kdl\_robot.h}, \file{src/kdl\_robot.cpp} & Classe \fn{KDLRobot}: modello KDL della catena. \\
+\file{include/kdl\_planner.h}, \file{src/kdl\_planner.cpp} & Classe \fn{KDLPlanner}: retta con legge oraria. \\
+\file{include/kdl\_control.h}, \file{src/kdl\_control.cpp} & Classe \fn{KDLController}: dinamica inversa. \\
+\file{include/utils.h} & Conversioni KDL$\rightarrow$Eigen, pseudo-inversa, errori di posizione e orientamento. \\
+\file{src/ros2\_kdl\_node.cpp} & Classe \fn{ArmControlNode}, eseguibile \fn{ros2\_kdl\_node}. \\
+\file{src/aruco\_grasp\_node.cpp} & Classe \fn{ArucoGraspNode}. \\
+\file{src/wall\_detector\_node.cpp} & Classe \fn{WallDetectorNode}. \\
+\file{config/kdl\_param.yaml} & Parametri di \fn{ros2\_kdl\_node} e \fn{aruco\_grasp\_node}. \\
+\file{launch/husky\_ur\_kdl.launch.py} & Simulazione + controllo + visione + presa. \\
+\file{CMakeLists.txt} & Tre eseguibili; build \fn{Release} se non specificato. \\
+\bottomrule
+\end{longtable}
+
+\subsection{Libreria KDL}
+La libreria contiene solo ciò che il controllore usa: retta con legge trapezoidale o cubica, CLIK, dinamica inversa
+nello spazio dei giunti.
+\begin{longtable}{L{5.0cm}L{9.8cm}}
+\toprule \textbf{Funzione} & \textbf{Ruolo} \\ \midrule \endhead
+\fn{KDLRobot(tree, base\_link, tip\_link)} & Crea la catena (\fn{createChain}), salva l'inerzia dell'ultimo segmento,
+crea \fn{ChainDynParam} (gravità $-9.81$), \fn{ChainJntToJacSolver}, \fn{ChainFkSolverPos\_recursive} come
+\fn{unique\_ptr}. \\
+\fn{update(q, dq)} & Per passo: $M$, $C\dot q$, $g$, posa e Jacobiano spaziale del punto finale. \\
+\fn{addEE(f)} & Offset del punto finale dalla flangia (oggi identità). \\
+\fn{setPayload(I)} & Somma il carico all'inerzia dell'ultimo segmento; zero lo toglie. \\
+\fn{getJsim}, \fn{getCoriolis}, \fn{getGravity}, \fn{getJntValues}, \fn{getJntVelocities}, \fn{getNrJnts} & Letture
+del modello aggiornato. \\
+\fn{getEEFrame}, \fn{getEEJacobian} & Posa e Jacobiano del punto finale in \fn{arm\_base\_link}. \\
+\fn{strError} (privata) & Testo dei codici d'errore dei solutori. \\
+\fn{KDLPlanner(T, t\_c, p\_i, p\_f)} & Retta da $p_i$ a $p_f$ in $T$; \fn{trajectory\_point} ha \fn{pos}, \fn{vel},
+\fn{acc}. \\
+\fn{trapezoidal\_vel(t, t\_c, s, s\_dot, s\_ddot)} & Profilo trapezoidale di $s\in[0,1]$, valido per $0<t_c\le T/2$. \\
+\fn{cubic\_polynomial(t, s, s\_dot, s\_ddot)} & Polinomio cubico con velocità nulla agli estremi. \\
+\fn{compute\_linear\_trajectory(s, s\_dot, s\_ddot)} & Punto, velocità, accelerazione sulla retta. \\
+\fn{KDLController::idCntr(q\_d, dq\_d, ddq\_d, Kp, Kd)} & $\tau = M(\ddot q_d + K_d\dot e + K_p e) + C\dot q + g$. \\
+\fn{toEigen}, \fn{toStdVector}, \fn{skew} & Conversioni (\file{utils.h}). \\
+\fn{pseudoinverse(A, tol)} & Pseudo-inversa SVD, valori singolari sotto $10^{-4}$ trattati come zero. \\
+\fn{computeLinearError}, \fn{computeOrientationError} & $p_d - p_e$; errore d'orientamento (asse per seno). \\
+\bottomrule
+\end{longtable}
+
+\subsection{\fn{ros2\_kdl\_node} --- classe \fn{ArmControlNode}}
+Il costruttore valida i parametri (un valore non valido lancia un'eccezione: \fn{main} la stampa con
+\fn{RCLCPP\_FATAL} ed esce con codice 1), legge \fn{robot\_description} da \fn{robot\_state\_publisher}, crea la catena
+\param{base\_link}$\rightarrow$\param{tip\_link}, attende il primo stato dei giunti e comanda la posa misurata. Un passo
+di controllo per ogni messaggio di \topic{/platform/joint\_states}: il tempo della traiettoria segue quello simulato
+anche se Gazebo rallenta.
+\begin{longtable}{L{4.2cm}L{10.6cm}}
+\toprule \textbf{Funzione} & \textbf{Ruolo} \\ \midrule \endhead
+\fn{joint\_state\_subscriber} & Giunti per nome; $\Delta t$ dai timestamp (nominale \param{traj\_duration}/\param{trajectory\_len},
+messaggi con $\Delta t\le0$ ignorati, limite $5\times$ nominale); chiama \fn{cmd\_publisher}. \\
+\fn{cmd\_publisher} & Passo: \fn{update}, attesa \param{start\_delay}, cancellazione, $s(t)$, punto della retta,
+rotazione attorno ad asse fisso, CLIK, integrazione dei riferimenti, statistiche, feedback ogni 50 passi, fine moto. \\
+\fn{compute\_torques}, \fn{publish\_command} & Coppie con \fn{idCntr}; pubblicazione del comando. \\
+\fn{check\_goal} & Motivo di rifiuto: braccio in moto, oppure goal oltre \param{max\_reach}. \\
+\fn{start\_motion} & Planner dalla posa attuale al goal; asse e angolo della rotazione relativa. \\
+\fn{goal\_subscriber} & Goal da topic (uso manuale), stessi controlli dell'azione. \\
+\fn{handle\_goal}, \fn{handle\_cancel}, \fn{handle\_accepted} & Server \fn{MoveArm}: controllo, cancel sempre
+accettato, avvio del moto. \\
+\fn{end\_motion} & Chiude il goal: successo o cancellazione, con \fn{final\_error}. \\
+\fn{gripper\_subscriber} & \fn{attached}/\fn{detached}: aggiunge o toglie il carico al modello. \\
+\bottomrule
+\end{longtable}
+
+\begin{longtable}{L{3.2cm}L{2.3cm}L{2.3cm}L{6.0cm}}
+\toprule \textbf{Parametro} & \textbf{Default} & \textbf{YAML, launch} & \textbf{Significato} \\ \midrule \endhead
+\param{s\_type} & trapezoidal & launch & Legge oraria: \fn{trapezoidal} o \fn{cubic}. \\
+\param{traj\_duration} & 1.5 & 1.0 & Durata di ogni moto (s). \\
+\param{acc\_duration} & 0.5 & 0.20 & Rampa del trapezio (s), in $(0, T/2]$. \\
+\param{trajectory\_len} & 150 & 333 & Passi nominali per moto: fissa il periodo nominale. \\
+\param{Kp}, \param{Ko} & 5.0, 10.0 & 10.0, = & Guadagni CLIK di posizione e orientamento (1/s). \\
+\param{Kp\_joint}, \param{Kd\_joint} & 100, 20 & = & Guadagni della dinamica inversa. \\
+\param{base\_link} & arm\_base\_link & = & Base della catena. \\
+\param{tip\_link} & arm\_tool0 & arm\_grasp\_point & Punta della catena. \\
+\param{joint\_names} & vuoto & 6 giunti & Giunti del braccio nell'ordine della catena. \\
+\param{start\_delay} & 2.0 & = & Attesa iniziale (s). \\
+\param{max\_reach} & 0.80 & = & Distanza massima del goal da \fn{arm\_base\_link} (m). \\
+\param{payload\_mass} & 0.0 & 1.0 & Carico (kg), dal launch (\fn{payload\_from\_sdf}). \\
+\param{payload\_com} & [0,0,0] & [0,0,0.18] & Baricentro nel frame del grasp point (m). \\
+\param{payload\_inertia} & [0,0,0] & [0.0235, 0.0110, 0.0142] & $I_{xx}, I_{yy}, I_{zz}$ (kg\,m$^2$). \\
+\bottomrule
+\end{longtable}
+\noindent Sottoscrive \topic{/platform/joint\_states}, \topic{/arm/goal\_pose}, \topic{/arm/gripper/state}. Pubblica
+\topic{/arm\_effort\_controller/commands}. Serve \fn{/arm/move\_arm}. Usa il servizio dei parametri di
+\fn{robot\_state\_publisher}.
+
+\subsection{\fn{aruco\_grasp\_node} --- classe \fn{ArucoGraspNode}}
+Un goal \fn{GraspStep} esegue un passo: \fn{approach}, \fn{grasp}, \fn{attach}, \fn{lift}, \fn{place}, \fn{lower},
+\fn{release}. Ogni passo controlla le proprie precondizioni e fallisce con un messaggio; la decisione di ripetere sta
+nel coordinatore. Il bersaglio è congelato all'\fn{approach} e aggiornato solo se il muro si è spostato.
+\begin{longtable}{L{4.2cm}L{10.6cm}}
+\toprule \textbf{Funzione} & \textbf{Ruolo} \\ \midrule \endhead
+\fn{wall\_pose\_subscriber} & Ultima posa del muro, solo se nel frame \param{reference\_frame}. \\
+\fn{gripper\_subscriber} & Stato del gripper: chiude \fn{attach}; dopo \fn{release} avvia la ritirata. \\
+\fn{handle\_goal}, \fn{handle\_cancel}, \fn{handle\_accepted} & Comando e lato validi, un passo alla volta; cancel
+sempre accettato e inoltrato a \fn{MoveArm} se c'è un moto; avvio con \fn{run\_step}. \\
+\fn{check\_cancel} & Timer di 100~ms: chiude un passo in cancellazione senza moto in corso o in arrivo. \\
+\fn{run\_step} & Logica e controlli dei sette passi. \\
+\fn{send\_move}, \fn{move\_response}, \fn{move\_feedback}, \fn{move\_result} & Client asincrono di \fn{MoveArm}
+(\fn{move\_pending\_} fino alla risposta); il risultato chiude il passo. \\
+\fn{finish\_step} & Chiude il passo e azzera gli stati di attesa. \\
+\fn{grasp\_rotation}, \fn{grasp\_frame}, \fn{backed\_off} & Orientamento di presa (solo yaw del muro, asse $z$ verso il
+basso), frame di presa, frame arretrato lungo $z$. \\
+\fn{rotation\_angle} & Angolo della rotazione relativa tra due orientamenti. \\
+\fn{set\_target}, \fn{wall\_fresh}, \fn{measured\_gripper}, \fn{arrived} & Bersaglio e deposito; età della
+rilevazione; posa del gripper da TF; arrivo entro \param{arrive\_tol}. \\
+\bottomrule
+\end{longtable}
+
+\begin{longtable}{L{3.2cm}L{2.3cm}L{2.3cm}L{6.0cm}}
+\toprule \textbf{Parametro} & \textbf{Default} & \textbf{YAML} & \textbf{Significato} \\ \midrule \endhead
+\param{approach\_height} & 0.30 & = & Approccio sopra la piastra (m). \\
+\param{grasp\_depth} & 0.001 & = & Presa: dentro la piastra (m). \\
+\param{lift\_height} & 0.35 & = & Sollevamento e trasporto (m). \\
+\param{drop\_height} & 0.008 & = & Quota di rilascio (m). \\
+\param{retreat\_height} & 0.25 & = & Ritirata dopo il rilascio (m). \\
+\param{place\_position} & [0.35, 0.55] & [$-0.10$, 0.65] & Deposito a sinistra in \fn{arm\_base\_link} (m); a destra
+lo speculare. \\
+\param{place\_yaw} & 1.5708 & = & Yaw del muro depositato (rad). \\
+\param{arrive\_tol} & 0.005 & = & Arrivo all'ultimo goal (m). \\
+\param{xy\_tol}, \param{z\_tol} & 0.01, 0.005 & = & Pinza sulla piastra: centratura e quota (m). \\
+\param{yaw\_tol} & 0.05 & = & Rotazione massima pinza--piastra (rad). \\
+\param{move\_tol} & 0.01 & = & Spostamento del muro che richiede un nuovo approccio (m). \\
+\param{max\_marker\_age} & 0.5 & = & Età massima della posa del muro (s). \\
+\param{reference\_frame} & arm\_base\_link & -- & Frame dei goal e della posa del muro. \\
+\param{gripper\_frame} & arm\_grasp\_point & -- & Frame della pinza. \\
+\bottomrule
+\end{longtable}
+\noindent Sottoscrive \topic{wall\_pose} (rimappato), \topic{/arm/gripper/state}. Pubblica \topic{/arm/gripper/attach},
+\topic{/arm/gripper/detach}. Serve \fn{/arm/grasp\_step}; usa \fn{/arm/move\_arm} e la TF.
+
+\subsection{\fn{wall\_detector\_node} --- classe \fn{WallDetectorNode}}
+Dalla depth image costruisce una nuvola in \param{reference\_frame} tagliata in quota, la sottocampiona (VoxelGrid), la
+divide in oggetti (clustering euclideo) e per ogni oggetto fa due verifiche: \emph{da lontano} (altezza, ingombro,
+frazione di punti rossi $\rightarrow$ \topic{wall\_detector/far}) e \emph{dall'alto} (piano orizzontale RANSAC,
+rettangolo orientato del top $\rightarrow$ \topic{wall\_detector/pose}). Il colore distingue i muri rimovibili dalle
+pareti dell'edificio, che hanno dimensioni simili.
+\begin{longtable}{L{4.2cm}L{10.6cm}}
+\toprule \textbf{Funzione} & \textbf{Ruolo} \\ \midrule \endhead
+\fn{info\_callback} & Una volta: raggi dei pixel campionati dal modello pinhole. \\
+\fn{color\_callback}, \fn{color\_for} & Ultime tre immagini a colori; quella più vicina alla depth entro
+\param{max\_color\_delay}. \\
+\fn{is\_red} & Tinta, saturazione e luminosità del pixel. \\
+\fn{horizontal\_box} & Rettangolo orientato sugli assi principali delle coordinate orizzontali. \\
+\fn{depth\_callback} & Pipeline completa (passi 1--10 nel codice); pubblica le pose. \\
+\fn{wall\_yaw}, \fn{yaw\_to\_quaternion} & Yaw del muro in $(-\pi/2, \pi/2]$; conversione. \\
+\fn{lookup\_pose} & Posa da TF all'ultimo istante disponibile. \\
+\bottomrule
+\end{longtable}
+
+\begin{longtable}{L{3.4cm}L{2.5cm}L{8.6cm}}
+\toprule \textbf{Parametro} & \textbf{Default} & \textbf{Significato (nessuno YAML: valgono i default)} \\ \midrule \endhead
+\param{reference\_frame} & arm\_base\_link & Frame delle pose pubblicate. \\
+\param{floor\_frame} & base\_footprint & Frame al suolo, per le quote. \\
+\param{stride} & 1 & Un pixel ogni \param{stride} in $u$ e $v$. \\
+\param{leaf\_size} & 0.005 & Cella del VoxelGrid (m). \\
+\param{min\_height}, \param{max\_height} & 0.20, 1.00 & Fascia di quote tenuta (m sopra il suolo). \\
+\param{cluster\_tolerance} & 0.03 & Distanza tra punti dello stesso oggetto (m). \\
+\param{min\_points} & 50 & Punti minimi di un oggetto e del suo top. \\
+\param{plane\_distance}, \param{plane\_angle} & 0.01, 0.15 & RANSAC: distanza dal piano (m), angolo dalla verticale (rad). \\
+\param{long\_side}, \param{short\_side} & 0.40, 0.10 & Lati del top del muro (m). \\
+\param{height} & 0.355 & Quota del top della piastra (m). \\
+\param{size\_tolerance} & 0.04 & Tolleranza su lati e quota (m). \\
+\param{min\_red\_fraction} & 0.5 & Frazione di punti rossi per un muro visto da lontano. \\
+\param{red\_hue\_tolerance} & 25.0 & Distanza della tinta dal rosso (gradi). \\
+\param{min\_saturation}, \param{min\_value} & 0.5, 0.15 & Saturazione e luminosità minime. \\
+\param{max\_color\_delay} & 0.15 & Scarto massimo tra immagine a colori e depth (s). \\
+\bottomrule
+\end{longtable}
+\noindent Sottoscrive \topic{camera\_info}, \topic{color\_image}, \topic{depth\_image} (rimappati su
+\topic{/arm/camera/*}). Pubblica \topic{wall\_detector/pose}, \topic{wall\_detector/far}, \topic{wall\_detector/top}.
+
+\subsection{\file{launch/husky\_ur\_kdl.launch.py}}
+Include \file{gazebo.launch.py} e avvia \fn{ros2\_kdl\_node} (YAML, \param{s\_type}, carico), \fn{aruco\_single}
+(marker 201 di 0.08~m, \fn{reference\_frame} \fn{arm\_base\_link}, rimappato su \topic{/arm/camera/image} e
+\topic{camera\_info}), \fn{wall\_detector\_node} e \fn{aruco\_grasp\_node} con \topic{wall\_pose} rimappato su
+\topic{/aruco\_single/pose} o \topic{/wall\_detector/pose}. Argomenti: \param{params\_file} (\file{kdl\_param.yaml}),
+\param{s\_type} (\fn{trapezoidal}), \param{wall\_detection} (\fn{aruco} o \fn{depth}). \fn{payload\_from\_sdf} legge
+massa, inerzia e baricentro del muro da \file{models/wall/model.sdf} e porta il baricentro nel frame del grasp point
+(sotto la faccia superiore della piastra), così il carico resta coerente con il modello del muro.
+
+%=====================================================================
+\section{Pacchetto \file{husky\_ur\_navigation}}
+%=====================================================================
+\subsection{File}
+\begin{longtable}{L{4.6cm}L{10.2cm}}
+\toprule \textbf{File} & \textbf{Scopo} \\ \midrule \endhead
+\file{src/laser\_align\_node.cpp} & Classe \fn{LaserAlignNode}. \\
+\file{scripts/blocked\_passage.py} & Classe \fn{BlockedPassageNavigator} (sottoclasse di \fn{BasicNavigator}). \\
+\file{scripts/mission\_coordinator.py} & Classe \fn{MissionCoordinator} (sottoclasse della precedente). \\
+\file{scripts/explore\_arena.py} & Classe \fn{ArenaExplorer}. \\
+\file{config/navigation.yaml}, \file{slam.yaml}, \file{mission.yaml} & Vedi sezione~\ref{sec:config}. \\
+\file{launch/husky\_navigation.launch.py} & Nav2 su mappa salvata (AMCL) o con SLAM; RViz. \\
+\file{launch/husky\_slam.launch.py} & \fn{slam\_toolbox} (\fn{sync\_slam\_toolbox\_node}, nome \fn{slam}); rimozione
+facoltativa dei muri mobili; RViz. \\
+\file{launch/mission.launch.py} & Missione completa. \\
+\file{launch/explore.launch.py} & Mappa salvata dell'arena in un solo lancio. \\
+\file{maps/arena.\{pgm,yaml\}} & Mappa salvata, allineata al mondo; \file{arena\_old.*} copia precedente. \\
+\file{rviz/navigation.rviz}, \file{slam\_view.rviz} & Viste RViz. \\
+\bottomrule
+\end{longtable}
+
+\subsection{\fn{laser\_align\_node} --- classe \fn{LaserAlignNode}}
+A ogni scansione pubblica i segmenti lunghi quanto il muro. Con un goal attivo segue il muro e porta la base sulla
+normale della faccia, alla distanza richiesta, poi ruota per affacciarsi e corregge la distanza. Il goal è tenuto in
+\fn{odom}: resta raggiungibile anche se il muro esce dal campo visivo durante la manovra.
+\begin{longtable}{L{4.2cm}L{10.6cm}}
+\toprule \textbf{Funzione} & \textbf{Ruolo} \\ \midrule \endhead
+\fn{handle\_goal}, \fn{handle\_cancel}, \fn{handle\_accepted} & Un goal alla volta; rifiuto se
+\fn{target\_distance} $<$ \param{min\_clearance} + \param{tolerance\_distance}; hint portato in \fn{odom}. \\
+\fn{fit\_line} & Retta ai minimi quadrati totali: centro, direzione, normale verso il muro, lunghezza. \\
+\fn{split\_at\_corners} & Divisione ricorsiva agli spigoli (split-and-merge): faccia lunga e testata del muro. \\
+\fn{publish\_wall\_segments} & Segmenti di lunghezza \param{wall\_length} $\pm$ \param{length\_tolerance}, come centro e
+normale nel frame della base. \\
+\fn{scan\_callback} & Punti nel frame della base, segmenti, seme, faccia più lunga, goal in \fn{odom}, legge di
+controllo (vai al punto, ruota, correggi la distanza), feedback, fine. \\
+\fn{stop}, \fn{check\_lost}, \fn{lookup\_pose}, \fn{end\_goal} & Arresto; abort dopo \param{lost\_timeout}; TF; chiusura
+del goal con arresto. \\
+\bottomrule
+\end{longtable}
+
+\begin{longtable}{L{3.6cm}L{2.0cm}L{8.9cm}}
+\toprule \textbf{Parametro} & \textbf{Default} & \textbf{Significato (nessuno YAML)} \\ \midrule \endhead
+\param{search\_angle} & 0.5 & Semiampiezza del cono di ricerca senza hint (rad). \\
+\param{jump\_distance} & 0.10 & Salto tra punti che chiude un segmento (m). \\
+\param{corner\_distance} & 0.03 & Distanza dalla corda oltre cui un punto è uno spigolo (m). \\
+\param{k\_v}, \param{k\_w} & 0.8, 1.0 & Guadagni di distanza e direzione (1/s). \\
+\param{max\_v}, \param{max\_w} & 0.25, 0.3 & Velocità massime (m/s, rad/s). \\
+\param{align\_angle} & 0.5 & Oltre questo errore di direzione la base solo ruota (rad). \\
+\param{tolerance\_distance} & 0.15 & Punto obiettivo raggiunto (m). \\
+\param{tolerance\_angle} & 0.02 & Errore di yaw finale (rad). \\
+\param{tolerance\_normal} & 0.02 & Errore finale della distanza dalla faccia (m). \\
+\param{reposition\_distance} & 0.30 & Deriva oltre cui la base si muove di nuovo (m). \\
+\param{track\_distance} & 0.30 & Raggio di ricerca attorno al muro precedente (m). \\
+\param{hint\_distance} & 0.40 & Raggio di ricerca attorno all'hint (m). \\
+\param{segment\_radius} & 0.45 & Punti del muro entro questa distanza dal seme (m). \\
+\param{wall\_length}, \param{length\_tolerance} & 0.40, 0.05 & Lunghezza della faccia e tolleranza (m). \\
+\param{min\_points} & 5 & Punti minimi per la retta. \\
+\param{lost\_timeout} & 2.0 & Muro non visto: abort (s). \\
+\param{min\_clearance} & 0.60 & Raggio circoscritto della base (m). \\
+\param{odom\_frame}, \param{base\_frame} & odom, base\_footprint & Frame del goal e della base. \\
+\bottomrule
+\end{longtable}
+\noindent Sottoscrive \topic{scan} (rimappato su \topic{/platform/scan}). Pubblica \topic{cmd\_vel} (rimappato su
+\topic{/platform/cmd\_vel\_align}) e \topic{wall\_segments}. Serve \fn{/platform/align\_base}.
+
+\subsection{\file{blocked\_passage.py} --- classe \fn{BlockedPassageNavigator}}
+Naviga con Nav2 e riconosce il passaggio bloccato in due modi (\param{obstacle\_check}): \fn{map}, a ogni recovery di
+Nav2 cerca celle letali della costmap globale libere nella mappa statica; \fn{camera}, durante tutta la navigazione,
+un segmento del lidar confermato da un muro visto dalla camera nello stesso punto. Muri visti e depositati sono
+ricordati nel frame \fn{map}. Funzioni di modulo: \fn{yaw\_of}, \fn{quaternion\_from\_rpy}, \fn{run} (solo
+navigazione), \fn{main}.
+\begin{longtable}{L{4.2cm}L{10.6cm}}
+\toprule \textbf{Funzione} & \textbf{Ruolo} \\ \midrule \endhead
+\fn{map\_callback}, \fn{wait\_map} & Mappa come array NumPy, una volta per messaggio; attesa della prima mappa. \\
+\fn{map\_cells} & Centri delle celle che soddisfano una condizione in un quadrato attorno a un punto. \\
+\fn{to\_map}, \fn{pending\_to\_map} & Trasformazione in \fn{map} all'istante del messaggio (via \fn{odom}); nuovo
+tentativo al ciclo seguente se la TF manca. \\
+\fn{walls\_callback}, \fn{segments\_callback} & Salvano l'ultimo messaggio. \\
+\fn{update\_walls}, \fn{update\_segments} & Muri della camera e segmenti del lidar in \fn{map}. \\
+\fn{close\_to}, \fn{walls\_near}, \fn{wall\_in\_scan}, \fn{wall\_just\_seen} & Associazione camera--lidar entro
+\param{match\_distance}; muri vicini o visti da poco. \\
+\fn{wall\_placed} & Registra un muro depositato e dimentica i muri visti. \\
+\fn{free\_in\_map}, \fn{check\_obstacle} & Celle libere nella mappa (immagine integrale in cache per mappa);
+posizione dell'ostacolo rimovibile. \\
+\fn{approach\_pose} & Waypoint sulla normale del muro con spazio per ruotare sul posto. \\
+\fn{face}, \fn{scan\_around} & Rotazione sul posto con lo Spin di Nav2. \\
+\fn{wait\_task}, \fn{go\_to}, \fn{stop\_navigation}, \fn{navigate} & Attesa del task; goal; cancel; navigazione
+con esito \fn{reached}, \fn{failed} o \fn{blocked}. \\
+\fn{param}, \fn{make\_pose} & Lettura di un parametro; \fn{PoseStamped} in \fn{map}. \\
+\bottomrule
+\end{longtable}
+\noindent Sottoscrive \topic{/map}, \topic{/wall\_detector/far}, \topic{/wall\_segments}. Usa, tramite
+\fn{BasicNavigator}, le azioni \fn{navigate\_to\_pose} e \fn{spin}, il servizio della costmap globale e la TF.
+
+\subsection{\file{mission\_coordinator.py} --- classe \fn{MissionCoordinator}}
+Client di \fn{AlignBase}, \fn{MoveArm} e \fn{GraspStep}. Funzione di modulo \fn{run}: posa di viaggio, scansione
+iniziale (solo \fn{camera}), ciclo navigazione--rimozione fino al goal o a \param{max\_walls}, poi
+\fn{clearAllCostmaps}.
+\begin{longtable}{L{4.2cm}L{10.6cm}}
+\toprule \textbf{Funzione} & \textbf{Ruolo} \\ \midrule \endhead
+\fn{gripper\_callback}, \fn{wait\_for\_servers} & Stato del gripper; attesa dei tre server. \\
+\fn{run\_action} & Goal con timeout e cancellazione; vero se riuscito. \\
+\fn{align}, \fn{move\_arm}, \fn{grasp\_step} & Wrapper delle azioni; pose del braccio per nome da \file{mission.yaml}. \\
+\fn{deposit\_side} & Lato del deposito dalla mappa (celle occupate, sconosciute, muri già posati). \\
+\fn{wall\_face}, \fn{wall\_lifted} & Faccia del muro nell'ultima scansione; verifica che dopo il lift non ci sia più. \\
+\fn{let\_go}, \fn{pick\_up}, \fn{remove\_wall} & Rilascio dopo un lift fallito; approach--grasp--attach--lift con
+tentativi; sequenza fino al deposito e alla posa di viaggio. \\
+\fn{navigate\_to}, \fn{clear\_passage} & Navigazione con tentativi; waypoint, rotazione, allineamento, rimozione. \\
+\bottomrule
+\end{longtable}
+
+\begin{longtable}{L{3.8cm}L{2.2cm}L{2.3cm}L{5.7cm}}
+\toprule \textbf{Parametro} & \textbf{Default} & \textbf{YAML, launch} & \textbf{Significato} \\ \midrule \endhead
+\param{goal\_x}, \param{goal\_y}, \param{goal\_yaw} & 6.0, 0, 0 & launch & Goal finale in \fn{map}. \\
+\param{obstacle\_check} & map & launch & \fn{camera} se \param{use\_slam} è \fn{true}. \\
+\param{map\_tolerance}, \param{min\_cells} & 0.15, 3 & = & Modo \fn{map}: distanza da un muro mappato (m), celle
+minime. \\
+\param{wall\_timeout}, \param{wall\_range} & 10.0, 8.0 & = & Muro visto da poco (s), distanza massima (m). \\
+\param{match\_distance} & 0.5 & = & Stesso muro tra camera, lidar e depositi (m). \\
+\param{approach\_distance} & 1.5 & = & Waypoint davanti al muro (m). \\
+\param{approach\_min\_distance} & 1.0 & = & Waypoint più vicino ammesso (m). \\
+\param{face\_tolerance} & 0.5 & -- & Oltre questo angolo la base si gira verso il muro (rad). \\
+\param{turn\_radius} & 0.70 & = & Spazio per ruotare sul posto (m). \\
+\param{target\_distance} & 0.75 & = & Faccia del muro dal centro della base (m). \\
+\param{poses.observation.*} & [0.62,0,0.40], [0,$\pi$,0] & = & Posa di osservazione. \\
+\param{poses.travel.*} & come sopra & [0.40,0,0.45], [0,1.921,0] & Posa di viaggio, camera in avanti. \\
+\param{align\_timeout}, \param{step\_timeout} & 60, 30 & = & Timeout (s). \\
+\param{retries} & 3 & = & Tentativi di approach, grasp, pick-up, navigazione. \\
+\param{lift\_check\_distance} & 0.10 & -- & Faccia ancora presente dopo il lift (m). \\
+\param{align\_range} & 2.0 & = & Oltre, prima un waypoint con Nav2 (m). \\
+\param{initial\_scan} & $2\pi$ & 6.2832 & Rotazione iniziale (rad). \\
+\param{max\_walls} & 5 & = & Muri rimossi al massimo. \\
+\param{deposit\_position}, \param{deposit\_yaw} & [$-0.10$,0.65], $\pi/2$ & = & Deposito a sinistra, come in
+\file{kdl\_param.yaml}. \\
+\param{wall\_size} & [0.10,0.40] & = & Ingombro del muro in pianta (m). \\
+\param{deposit\_side} & left & = & Lato preferito. \\
+\param{deposit\_margin}, \param{deposit\_room} & 0.15, 1.0 & = & Margine libero; spazio oltre cui i lati si
+equivalgono (m). \\
+\bottomrule
+\end{longtable}
+\noindent Oltre a quanto ereditato: sottoscrive \topic{/arm/gripper/state}, pubblica \topic{/arm/gripper/detach}, usa
+\fn{/platform/align\_base}, \fn{/arm/move\_arm}, \fn{/arm/grasp\_step}.
+
+\subsection{\file{explore\_arena.py} --- classe \fn{ArenaExplorer}}
+Guida la base lungo un percorso fisso con la posa di SLAM e termina con codice 0 se lo completa. Non usa Nav2: la
+mappa non esiste ancora. Funzioni: \fn{angle\_diff} (modulo), \fn{param}, \fn{pose} (\fn{base\_footprint} in
+\fn{map}), \fn{send}, \fn{wait} (base ferma, tempo simulato), \fn{step\_towards} (ruota sul posto se il punto non è
+davanti, poi avanza, infine ruota allo yaw), \fn{run}, \fn{main}. Parametri (nessuno YAML): \param{path}
+[6, 0, $\pi$, 0, 0, 0], \param{linear\_speed} 0.3~m/s, \param{angular\_speed} 0.25~rad/s, \param{position\_tolerance}
+0.10~m, \param{yaw\_tolerance} 0.03~rad, \param{settle\_time} 5~s, \param{final\_wait} 5~s, \param{timeout} 300~s.
+Pubblica \topic{/cmd\_vel} (ingresso Nav2 di \fn{twist\_mux}, così la tastiera prevale).
+
+\subsection{Launch}
+\begin{longtable}{L{3.0cm}L{11.7cm}}
+\toprule \textbf{Launch} & \textbf{Contenuto e argomenti (default)} \\ \midrule \endhead
+\file{husky\_navigation} & \param{use\_slam} false: \fn{bringup\_launch.py} (map\_server, AMCL, Nav2); true:
+\file{husky\_slam.launch.py} in gruppo con scope e \fn{navigation\_launch.py} con \fn{RewrittenYaml} (strati statici
+spenti, costmap globale fino a 9.5/10~m). Argomenti: \param{use\_slam} (false), \param{map} (\file{maps/arena.yaml}),
+\param{params\_file} (\file{navigation.yaml}), \param{use\_sim\_time} (true), \param{world} (arena),
+\param{remove\_wall} (false), \param{rviz} (true). \\
+\file{husky\_slam} & \param{slam\_params\_file} (\file{slam.yaml}), \param{use\_sim\_time} (true), \param{world}
+(arena), \param{remove\_wall} (true: \fn{ign service} \fn{/world/<world>/remove} per ogni \fn{wall\_N}),
+\param{rviz} (true). \\
+\file{mission} & Gruppo con scope con \file{husky\_ur\_kdl.launch.py}; dopo \param{nav\_delay}: navigazione,
+\fn{laser\_align\_node}, coordinatore. Argomenti: \param{world} (arena), \param{rviz} (true), \param{mission} (true),
+\param{nav\_delay} (15.0), \param{use\_slam} (false), \param{remove\_wall} (false), \param{goal\_x} (6.0),
+\param{goal\_y} (0.0), \param{goal\_yaw} (0.0), \param{wall\_detection} (aruco). \\
+\file{explore} & Simulazione dell'arena (scope); dopo \param{slam\_delay} SLAM con rimozione dei muri ed
+\fn{explore\_arena.py}; se esce con 0, \fn{map\_saver\_cli} su \param{map}, poi spegnimento. \fn{source\_map\_path}
+punta alla cartella sorgente, non a quella di install, dove la mappa andrebbe persa alla build successiva. Argomenti:
+\param{map}, \param{slam\_delay} (15.0), \param{rviz} (true). \\
+\bottomrule
+\end{longtable}
+I gruppi con scope servono perché le configurazioni di launch raggiungono i file inclusi: senza scope il
+\param{params\_file} o il \param{rviz} di un livello finirebbero nell'altro.
+
+%=====================================================================
+\section{Interfacce}
+%=====================================================================
+\subsection{Azioni}\label{sec:azioni}
+\begin{longtable}{L{2.4cm}L{1.5cm}L{4.4cm}L{5.9cm}}
+\toprule \textbf{Azione} & \textbf{Parte} & \textbf{Campo} & \textbf{Significato} \\ \midrule \endhead
+\fn{MoveArm} & goal & \fn{geometry\_msgs/Pose pose} & Posa del grasp point in \fn{arm\_base\_link}, raggiunta lungo
+una retta. \\
+\fn{/arm/move\_arm} & result & \fn{bool success} & \\
+ & & \fn{string message} & Motivo del rifiuto o dell'esito. \\
+ & & \fn{float64 final\_error} & Errore di posizione a fine moto (m). \\
+ & feedback & \fn{float64 elapsed} & Tempo dall'inizio del moto (s). \\
+ & & \fn{float64 position\_error} & Errore di posizione attuale (m). \\
+\midrule
+\fn{GraspStep} & goal & \fn{string command} & approach, grasp, attach, lift, place, lower, release. \\
+\fn{/arm/grasp\_step} & & \fn{string side} & Solo \fn{place}: left o right (vuoto: left). \\
+ & result & \fn{bool success}, \fn{string message} & Esito e motivo. \\
+ & feedback & \fn{float64 position\_error} & Errore del moto del braccio del passo (m). \\
+\midrule
+\fn{AlignBase} & goal & \fn{float64 target\_distance} & Distanza della faccia dal centro della base (m). \\
+\fn{/platform/} & & \fn{geometry\_msgs/PointStamped wall\_hint} & Dove è stato visto il muro; \fn{frame\_id} vuoto:
+cono davanti alla base. \\
+\fn{align\_base} & result & \fn{bool success}, \fn{string message} & Esito e motivo. \\
+ & & \fn{float64 wall\_distance} & Distanza della faccia raggiunta (m). \\
+ & & \fn{float64 yaw\_error} & Yaw rispetto alla normale (rad). \\
+ & feedback & \fn{float64 position\_error} & $e_p$, distanza dal punto obiettivo (m). \\
+ & & \fn{float64 yaw\_error} & $e_\psi$ (rad). \\
+\bottomrule
+\end{longtable}
+Server e client: \fn{MoveArm} servita da \fn{ros2\_kdl\_node}, usata da \fn{aruco\_grasp\_node} e dal coordinatore
+(pose per nome); \fn{GraspStep} servita da \fn{aruco\_grasp\_node}, usata dal coordinatore; \fn{AlignBase} servita da
+\fn{laser\_align\_node}, usata dal coordinatore. Il coordinatore usa anche \fn{navigate\_to\_pose}
+(\fn{bt\_navigator}) e \fn{spin} (\fn{behavior\_server}).
+
+\subsection{Topic}
+\begin{longtable}{L{4.2cm}L{2.3cm}L{3.5cm}L{4.2cm}}
+\toprule \textbf{Topic} & \textbf{Tipo} & \textbf{Pubblicato da} & \textbf{Letto da} \\ \midrule \endhead
+\topic{/clock} & Clock & bridge & tutti (\fn{use\_sim\_time}) \\
+\topic{/robot\_description} & String & robot\_state\_publisher & create (spawn) \\
+\topic{/platform/joint\_states} & JointState & joint\_state\_broadcaster & ros2\_kdl\_node, robot\_state\_publisher \\
+\topic{/arm\_effort\_controller/ commands} & Float64\-Multi\-Array & ros2\_kdl\_node & arm\_effort\_controller \\
+\topic{/arm/goal\_pose} & Pose & utente & ros2\_kdl\_node \\
+\topic{/arm/gripper/attach} & Empty & aruco\_grasp\_node & magnet\_gripper \\
+\topic{/arm/gripper/detach} & Empty & aruco\_grasp\_node, coordinatore & magnet\_gripper \\
+\topic{/arm/gripper/state} & String & magnet\_gripper & ros2\_kdl\_node, aruco\_grasp\_node, coordinatore \\
+\topic{/arm/gripper/wall\_$i$/ attach}, \topic{detach} & Empty & magnet\_gripper (detach anche start\_simulation) &
+DetachableJoint (bridge) \\
+\topic{/arm/gripper/wall\_$i$/state} & String & DetachableJoint (bridge) & magnet\_gripper, start\_simulation \\
+\topic{/model/wall\_$i$/pose} & Pose & Gazebo (bridge) & magnet\_gripper \\
+\topic{/platform/ground\_truth} & Odometry & Gazebo (bridge) & magnet\_gripper \\
+\topic{/arm/camera/image} & Image & Gazebo (bridge) & aruco\_single, wall\_detector\_node \\
+\topic{/arm/camera/depth\_image} & Image & Gazebo (bridge) & wall\_detector\_node \\
+\topic{/arm/camera/camera\_info} & CameraInfo & Gazebo (bridge) & aruco\_single, wall\_detector\_node \\
+\topic{/aruco\_single/pose} & PoseStamped & aruco\_single & aruco\_grasp\_node (\fn{aruco}) \\
+\topic{/wall\_detector/pose} & PoseStamped & wall\_detector\_node & aruco\_grasp\_node (\fn{depth}) \\
+\topic{/wall\_detector/far} & PoseArray & wall\_detector\_node & coordinatore \\
+\topic{/wall\_detector/top} & PointCloud2 & wall\_detector\_node & nessuno \\
+\topic{/platform/scan} & LaserScan & Gazebo (bridge) & laser\_align\_node, AMCL, slam, costmap \\
+\topic{/wall\_segments} & PoseArray & laser\_align\_node & coordinatore \\
+\topic{/platform/imu} & Imu & Gazebo (bridge) & ekf\_node \\
+\topic{/platform/odom} & Odometry & platform\_velocity\_ controller & ekf\_node \\
+\topic{/platform/odom/ filtered} & Odometry & ekf\_node & bt\_navigator, controller\_server \\
+\topic{/cmd\_vel} & Twist & Nav2, explore\_arena & twist\_mux (priorità 10) \\
+\topic{/platform/cmd\_vel\_align} & Twist & laser\_align\_node & twist\_mux (50) \\
+\topic{/platform/cmd\_vel\_teleop} & Twist & tastiera & twist\_mux (100) \\
+\topic{/platform/cmd\_vel\_ unstamped} & Twist & twist\_mux & platform\_velocity\_ controller \\
+\topic{/map} & Occupancy\-Grid & map\_server o slam & coordinatore, costmap, RViz \\
+\bottomrule
+\end{longtable}
+
+\subsection{Frame TF}
+\begin{itemize}
+  \item \fn{map}$\rightarrow$\fn{odom}: AMCL (mappa salvata) o \fn{slam\_toolbox}.
+  \item \fn{odom}$\rightarrow$\fn{base\_link}: \fn{ekf\_node} (il diff drive ha \fn{enable\_odom\_tf} false).
+  \item Albero fisso da \fn{robot\_state\_publisher}: \fn{base\_link}$\rightarrow$\fn{base\_footprint},
+        \fn{imu\_link}, \fn{front\_bumper\_mount}$\rightarrow$\fn{lidar\_link}, \fn{default\_mount}$\rightarrow$
+        \fn{arm\_base\_link}$\rightarrow\dots\rightarrow$\fn{arm\_wrist\_3\_link}$\rightarrow$\fn{arm\_flange}$\rightarrow$
+        \fn{arm\_tool0}$\rightarrow$\{\fn{arm\_gripper\_link}$\rightarrow$\fn{arm\_grasp\_point},
+        \fn{arm\_camera\_link}$\rightarrow$\fn{arm\_camera\_optical\_frame}\}; giunti del braccio dagli stati.
+  \item Uso: goal del braccio e pose del muro in \fn{arm\_base\_link}; goal di allineamento in \fn{odom}; segmenti del
+        lidar in \fn{base\_footprint}; muri visti e depositati, goal di Nav2 in \fn{map}; la verità di Gazebo ha
+        \fn{frame\_id} \fn{world}, fuori dalla TF.
+\end{itemize}
+
+\subsection{Servizi}
+\fn{start\_simulation.py} usa i servizi di \fn{controller\_manager} e \fn{/world/<world>/control} di Gazebo;
+\file{husky\_slam.launch.py} usa \fn{/world/<world>/remove}; \fn{ros2\_kdl\_node} legge \fn{robot\_description} con il
+servizio dei parametri di \fn{robot\_state\_publisher}; il coordinatore chiama, tramite \fn{BasicNavigator}, la lettura
+della costmap globale e la pulizia delle costmap.
+
+%=====================================================================
+\section{File di configurazione}\label{sec:config}
+%=====================================================================
+\begin{description}[style=nextline,leftmargin=0.5cm]
+\item[\file{husky\_ur\_control/config/kdl\_param.yaml}]
+  Blocco \fn{ros2\_kdl\_node}: tempi della traiettoria (\param{traj\_duration} 1.0, \param{acc\_duration} 0.20 --- una
+  rampa più corta alzerebbe la velocità di picco oltre il limite del UR5e ---, \param{trajectory\_len} 333), guadagni
+  CLIK e di giunto, catena e giunti, \param{start\_delay}, \param{max\_reach}. Blocco \fn{aruco\_grasp\_node}: quote dei
+  passi, deposito (\param{place\_position}, \param{place\_yaw}), tolleranze dei controlli. Il deposito è ripetuto in
+  \file{mission.yaml} e va tenuto allineato.
+\item[\file{husky\_ur\_navigation/config/mission.yaml}]
+  Blocco \fn{mission\_coordinator}: distanza di allineamento, timeout, tentativi, parametri del rilevamento (modo
+  \fn{map} e \fn{camera}), waypoint di avvicinamento, scelta del lato di deposito, pose del braccio \fn{observation} e
+  \fn{travel}. Il goal finale e \param{obstacle\_check} arrivano dal launch.
+\item[\file{husky\_ur\_navigation/config/navigation.yaml}]
+  Solo i parametri che Humble legge e che differiscono dai default. \fn{amcl}: portata 10~m, 50--500 particelle,
+  \param{sigma\_hit} 0.9, \param{update\_min\_a} 0.3, \param{update\_min\_d} 0.2, posa iniziale (0, 0, 0) perché la
+  mappa è allineata al mondo. \fn{behavior\_server}: Spin, BackUp, DriveOnHeading, Wait, \param{global\_frame}
+  \fn{odom} (niente salti di AMCL o SLAM durante le rotazioni). \fn{bt\_navigator} e \fn{controller\_server}:
+  odometria filtrata, Regulated Pure Pursuit a 1~m/s con lookahead 0.6--0.9~m e rotazione verso la direzione,
+  progress checker 0.5~m in 10~s. Costmap: locale $4\times4$~m a 2~cm in \fn{odom}, globale a finestra mobile
+  $24\times24$~m a 5~cm in \fn{map} (con SLAM la mappa copre solo il visto), impronta $1.0\times0.68$~m,
+  inflazione 0.55~m. \fn{planner\_server}: NavFn con \param{allow\_unknown}. \fn{velocity\_smoother}: limiti
+  1~m/s e 1~rad/s. \fn{map\_server}: chiave \param{yaml\_filename} sostituita dal launch.
+\item[\file{husky\_ur\_navigation/config/slam.yaml}]
+  Nodo \fn{slam}: solutore Ceres, frame \fn{odom}/\fn{map}/\fn{base\_footprint}, \topic{/platform/scan}, modo
+  \fn{mapping}, mappa ogni 2~s a 5~cm, portata 10~m, scan matching e chiusura dei loop.
+\item[\file{husky\_ur\_description/config/controllers.yaml}]
+  \fn{controller\_manager} a 500~Hz con \fn{joint\_state\_broadcaster}, \fn{platform\_velocity\_controller}
+  (diff drive: quattro ruote, carreggiata 0.555 con moltiplicatore 1.90 per lo slittamento dello skid-steer, raggio
+  0.1651, limiti $\pm1$~m/s e $\pm1$~rad/s, \param{enable\_odom\_tf} false) e \fn{arm\_effort\_controller}
+  (\fn{JointGroupEffortController} sui sei giunti).
+\item[\file{husky\_ur\_description/config/localization.yaml}]
+  \fn{ekf\_node} a 50~Hz in 2D, \param{world\_frame} \fn{odom}: dalle ruote $v_x$, $v_y$, $\omega_z$; dall'IMU solo
+  $\omega_z$. Solo velocità: lo yaw integrato delle ruote deriva con lo slittamento e tirerebbe contro il giroscopio.
+\item[\file{husky\_ur\_description/config/twist\_mux.yaml}]
+  Tre ingressi con timeout 0.5~s: \fn{navigation} \topic{/cmd\_vel} (10), \fn{alignment}
+  \topic{/platform/cmd\_vel\_align} (50), \fn{keyboard} \topic{/platform/cmd\_vel\_teleop} (100). L'uscita è
+  rimappata dal launch su \topic{/platform/cmd\_vel\_unstamped}.
+\item[\file{husky\_ur\_navigation/maps/arena.yaml}]
+  Immagine \file{arena.pgm}, 5~cm, origine $(-0.83, -2.05)$, soglie 0.65/0.25.
+\end{description}
+
+%=====================================================================
+\section{Revisione del codice}
+%=====================================================================
+\input{revisione}
+
+\end{document}

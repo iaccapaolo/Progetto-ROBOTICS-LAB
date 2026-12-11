@@ -1,0 +1,494 @@
+\chapter{Visione e presa del muro}
+\label{ch:visione-presa}
+
+Questo capitolo descrive come il robot misura la posa del muro con la
+telecamera al polso e come la sequenza di presa la usa per agganciarlo,
+sollevarlo e posarlo accanto alla base. I nodi coinvolti sono quattro:
+\begin{itemize}
+  \item \texttt{aruco\_single} (pacchetto \texttt{aruco\_ros}): posa del marker
+        ArUco sulla sommità del muro;
+  \item \texttt{wall\_detector\_node} (\file{husky\_ur\_control/src/wall\_detector\_node.cpp}):
+        posa del muro senza marker, dall'immagine di profondit\`a, e muri visti
+        da lontano durante la navigazione;
+  \item \texttt{aruco\_grasp\_node} (\file{husky\_ur\_control/src/aruco\_grasp\_node.cpp}):
+        server dell'action \texttt{GraspStep}, che esegue un passo della presa
+        alla volta usando l'action \texttt{MoveArm} di \texttt{ros2\_kdl\_node};
+  \item \texttt{magnet\_gripper} (\file{husky\_ur\_description/scripts/magnet\_gripper.py}):
+        la pinza magnetica simulata, che sceglie quale muro agganciare.
+\end{itemize}
+I due rilevatori pubblicano lo stesso tipo di messaggio
+(\texttt{geometry\_msgs/PoseStamped} in \texttt{arm\_base\_link}, alla quota
+della piastra di presa). Il nodo di presa si iscrive al topic relativo
+\topic{wall\_pose}, che \file{husky\_ur\_kdl.launch.py} rimappa su
+\topic{/aruco\_single/pose} o su \topic{/wall\_detector/pose} secondo
+l'argomento \param{wall\_detection} (\texttt{aruco}, default, o
+\texttt{depth}). Il nodo di presa non sa quale rilevatore sta usando: cambiare
+sorgente non richiede modifiche al codice, e i due rilevatori girano sempre
+insieme, cos\`i le stime si possono confrontare.
+
+\section{La telecamera e il muro}
+\label{sec:vp-muro}
+
+La telecamera RGB-D (\texttt{rgbd\_camera}) è montata 7~cm a lato della
+flangia, con l'asse ottico lungo l'asse $z$ dell'utensile: con la pinza
+rivolta in basso guarda il pavimento, nella posa di trasporto guarda avanti.
+Montaggio, risoluzione ($320 \times 240$, 10~Hz) e frame ottico sono nella
+sezione~\ref{sec:sensori}; dimensioni del muro, piastra di presa e marker nella
+sezione~\ref{sec:muro}. I muri da rimuovere si chiamano \texttt{wall\_1},
+\texttt{wall\_2}, \dots: \file{models/wall} ha il marker,
+\file{models/wall\_plain} no.
+
+Le scelte del modello che servono alla visione e alla presa:
+\begin{itemize}
+  \item il muro \`e pi\`u alto del piano di scansione del lidar (0{,}22~m),
+        quindi la base lo vede nella scansione; sollevato di 35~cm ne esce, e
+        questo permette di verificare la presa con il lidar
+        (sezione~\ref{sec:mis-presa});
+  \item la texture del marker non ha margine bianco, e sul rosso del muro il
+        rilevatore non trova il contorno del quadrato nero: la piastra bianca
+        fornisce lo sfondo chiaro;
+  \item il marker sta 0{,}1~mm sopra la piastra: due superfici alla stessa
+        quota verrebbero disegnate sovrapposte e sfarfallerebbero
+        (\emph{z-fighting});
+  \item piastra e marker sono solo visual, senza collisione: il contatto avviene
+        con la sommità del corpo;
+  \item il colore rosso \`e riservato ai muri rimovibili: nei mondi gli altri
+        oggetti non sono rossi, e il rilevatore lo usa per distinguerli.
+\end{itemize}
+
+\section{Il rilevatore ArUco}
+\label{sec:vp-aruco}
+
+Il nodo \texttt{single} di \texttt{aruco\_ros} cerca nell'immagine il marker
+con l'id dato, ne trova i quattro angoli e ne stima la posa risolvendo un
+problema PnP (modello nella sezione~\ref{sec:m-visione}). Il launch
+del corso \file{single.launch.py} \`e scritto per una telecamera stereo; il suo
+dizionario di parametri \`e ripreso in un \texttt{Node} di
+\file{husky\_ur\_kdl.launch.py}, con frame e topic della telecamera al polso.
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{ll>{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Parametro} & \textbf{Valore} & \textbf{Motivo} \\
+\midrule
+\param{marker\_id} & 201 & id della texture del corso \\
+\param{marker\_size} & 0{,}08 & lato del quadrato nero (m); un valore sbagliato scalerebbe tutte le distanze \\
+\param{image\_is\_rectified} & \texttt{True} & la telecamera simulata non ha distorsione \\
+\param{camera\_frame} & \texttt{arm\_camera\_optical\_frame} & frame della posa data dalla PnP \\
+\param{reference\_frame} & \texttt{arm\_base\_link} & frame in cui la posa viene pubblicata, con TF \\
+\param{marker\_frame} & \texttt{aruco\_marker\_frame} & frame TF del marker \\
+\param{corner\_refinement} & \texttt{LINES} & valore del launch del corso \\
+\param{use\_sim\_time} & \texttt{True} & timbri temporali delle immagini in tempo simulato \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+I topic \topic{/image} e \topic{/camera\_info} del nodo sono rimappati su quelli
+della telecamera. Con \param{reference\_frame} diverso da
+\param{camera\_frame}, il nodo cerca in TF la posa della telecamera
+all'istante dell'immagine e pubblica su \topic{/aruco\_single/pose} la posa
+del marker gi\`a in \texttt{arm\_base\_link}, il frame dei goal del braccio:
+non serve un nodo di trasformazione. Se il marker non \`e inquadrato non
+pubblica nulla, ed \`e per questo che il nodo di presa controlla l'et\`a della
+stima.
+
+\paragraph{Quota di avvicinamento.} A 15~cm sopra il muro il marker esce in
+parte dall'immagine e non viene riconosciuto; a 30~cm sì, ed è la quota
+dell'avvicinamento. La precisione misurata è nella
+sezione~\ref{sec:ris-visione}.
+
+\section{Il rilevatore senza marker}
+\label{sec:vp-profondita}
+
+Senza marker l'informazione pi\`u affidabile \`e la profondit\`a: dall'alto la
+sommità del muro sta 35~cm sopra il pavimento e si separa in modo netto, senza
+dipendere da luce o texture. \texttt{wall\_detector\_node} costruisce una
+nuvola di punti dall'immagine di profondit\`a e la elabora con PCL. La catena
+``filtra, togli il supporto, raggruppa, descrivi ogni gruppo'' \`e il metodo
+standard per trovare oggetti nelle nuvole 3D, e si estende senza cambiare
+struttura: un gruppo per oggetto, una verifica per ogni gruppo.
+
+\subsection{La catena di elaborazione}
+
+\begin{enumerate}
+  \item \textbf{Punti nel frame del braccio.} Alla prima
+        \topic{/arm/camera/camera\_info} il nodo calcola una volta sola il
+        raggio di ogni pixel campionato (uno ogni \param{stride}, default 1);
+        a ogni immagine di profondità scala i raggi per la profondità e porta
+        i punti in \texttt{arm\_base\_link} con la posa della telecamera letta
+        da TF (retroproiezione, sezione~\ref{sec:m-visione}). Legge da TF anche
+        la posa di \texttt{base\_footprint} (il pavimento) e tiene solo i punti
+        tra \param{min\_height} (0{,}20~m) e \param{max\_height} (1~m) sopra il
+        pavimento. Il taglio toglie il pavimento e gli oggetti bassi, e va
+        fatto prima della \texttt{VoxelGrid}: con la portata di 10~m la nuvola
+        intera avrebbe più celle di 5~mm di quante la \texttt{VoxelGrid} possa
+        indicizzare ($2^{31}$), la fascia no. Nello stesso ciclo ogni punto è
+        segnato come rosso o no dal pixel corrispondente dell'immagine a
+        colori (sezione~\ref{sec:vp-lontano}).
+  \item \textbf{Sottocampionamento} con \texttt{pcl::VoxelGrid}, un punto per
+        cella di \param{leaf\_size} (5~mm).
+  \item \textbf{Oggetti} con \texttt{pcl::EuclideanClusterExtraction}: punti a
+        meno di \param{cluster\_tolerance} (3~cm) appartengono allo stesso
+        oggetto; almeno \param{min\_points} (50) punti per oggetto.
+  \item \textbf{Controllo da lontano} su ogni oggetto intero
+        (sezione~\ref{sec:vp-lontano}).
+  \item \textbf{Sommità dell'oggetto} con RANSAC (\texttt{pcl::SACSegmentation},
+        modello \texttt{SACMODEL\_PERPENDICULAR\_PLANE}): il piano con normale
+        entro \param{plane\_angle} (0{,}15~rad) dalla verticale e punti entro
+        \param{plane\_distance} (1~cm). I lati del muro, verticali, restano
+        fuori.
+  \item \textbf{Riquadro orientato della sommità}: dalla matrice di covarianza
+        $2 \times 2$ delle coordinate orizzontali dei punti,
+        \begin{equation}
+          \Sigma = \sum_i (q_i - \bar q)(q_i - \bar q)^T, \qquad q_i = (x_i, y_i),
+        \end{equation}
+        l'autovettore $e_1$ dell'autovalore maggiore \`e la direzione del lato
+        lungo, $e_2 \perp e_1$ quella del lato corto. Le estensioni dei punti
+        lungo $e_1$ ed $e_2$ sono le misure della sommità, e il centro del
+        riquadro \`e il punto medio delle due estensioni (non il baricentro,
+        che si sposterebbe se una parte della sommità fosse nascosta).
+  \item \textbf{Verifica}: la sommità \`e quella del muro se le sue misure sono
+        $0{,}40 \times 0{,}10$~m e il suo punto pi\`u alto \`e a 0{,}355~m dal
+        pavimento, ciascuna entro \param{size\_tolerance} (4~cm).
+\end{enumerate}
+
+Il primo oggetto che passa la verifica viene pubblicato su
+\topic{/wall\_detector/pose}: centro del riquadro, quota del punto pi\`u alto (la
+piastra), imbardata dell'asse $x$ del muro, perpendicolare al lato lungo,
+\begin{equation}
+  \psi = \operatorname{atan2}(e_{1,y}, e_{1,x}) - \frac{\pi}{2},
+  \qquad \psi \in \left(-\tfrac{\pi}{2}, \tfrac{\pi}{2}\right].
+\end{equation}
+Un rettangolo ruotato di $\pi$ \`e identico, quindi l'imbardata viene riportata
+in quell'intervallo; per la presa non conta, perch\'e muro e pinza sono
+simmetrici. I punti della sommità escono anche su \topic{/wall\_detector/top},
+per RViz.
+
+\paragraph{Ritardo.} Il nodo di presa scarta pose più vecchie di 0{,}5~s;
+l'immagine di profondità ha una coda di un messaggio, così il rilevatore
+elabora sempre la più recente. Frequenza, ritardo e confronto con la posa del
+marker sono nella sezione~\ref{sec:ris-visione}.
+
+\subsection{Il muro visto da lontano}
+\label{sec:vp-lontano}
+
+Durante la navigazione il braccio \`e nella posa di trasporto, con la
+telecamera rivolta in avanti e inclinata di $20^\circ$ verso il basso
+(sezione~\ref{sec:nav-braccio}). Da l\`i la telecamera vede il muro di lato e
+non ne vede la sommità, quindi la verifica dall'alto non pu\`o funzionare. Prima
+del RANSAC il nodo controlla quindi ogni oggetto intero: \`e un muro visto da
+lontano se
+\begin{itemize}
+  \item il suo punto pi\`u alto \`e a $0{,}355 \pm 0{,}04$~m dal pavimento;
+  \item poggia a terra: il suo punto pi\`u basso arriva entro 4~cm dal taglio a
+        0{,}20~m;
+  \item ha almeno i punti che a quella distanza darebbe la faccia pi\`u piccola
+        del muro sopra il taglio, $0{,}10 \times (0{,}355 - 0{,}20)$~m. Con
+        $\rho$ la distanza dell'oggetto dalla telecamera e $f_x$ la focale in
+        pixel, i punti distano tra loro
+        $s = \max(\text{stride}\cdot\rho/f_x,\ \text{leaf\_size})$, e il minimo
+        \`e $0{,}10 \cdot 0{,}155 / s^2$. Pezzi di altri oggetti, lasciati dalle
+        occlusioni o dal bordo dell'immagine, sono pi\`u piccoli;
+  \item il suo ingombro orizzontale, misurato con lo stesso riquadro orientato
+        applicato a tutto l'oggetto schiacciato sul pavimento, non supera
+        $(0{,}40 + 0{,}04) \times (0{,}10 + 0{,}04)$~m, qualunque sia
+        l'imbardata del muro;
+  \item almeno \param{min\_red\_fraction} (met\`a) dei suoi punti \`e rossa.
+\end{itemize}
+I controlli sul riquadro dei punti vengono prima, perch\'e costano meno;
+ingombro e colore solo per gli oggetti che li passano. Ogni muro trovato in
+un'immagine \`e una posa del \texttt{geometry\_msgs/PoseArray} pubblicato su
+\topic{/wall\_detector/far} in \texttt{arm\_base\_link}: centro del riquadro dei
+punti, quota del punto pi\`u alto, imbardata dall'asse principale
+dell'ingombro.
+
+\paragraph{Perch\'e.} In un ambiente mai mappato non c'\`e una mappa con cui
+confrontare gli ostacoli, e il lidar da solo scambierebbe per un muro
+qualsiasi tratto di 40~cm. La telecamera dice \emph{che cosa} \`e l'ostacolo;
+il lidar dice con precisione \emph{dove} \`e e com'\`e orientata la sua faccia
+(sezione~\ref{sec:nav-bloccato}). L'imbardata da lontano \`e la parte meno
+affidabile: con il muro visto in parte l'asse principale pu\`o essere
+sbagliato anche di $90^\circ$, e infatti la navigazione prende la normale dalla
+scansione quando pu\`o.
+
+\paragraph{Colore.} Il nodo tiene le ultime tre immagini a colori e per ogni
+immagine di profondit\`a usa quella con lo stesso timbro temporale (la telecamera RGB-D
+le produce insieme) o la pi\`u vicina entro \param{max\_color\_delay}
+(0{,}15~s); senza immagine a colori non pubblica muri da lontano. Un pixel con
+componenti $(r, g, b) \in [0, 1]$, $M = \max$ e $m = \min$, \`e rosso se
+\begin{equation}
+  M = r, \qquad M \ge 0{,}15, \qquad M - m \ge 0{,}5\,M, \qquad
+  \left| 60^\circ\,\frac{g - b}{M - m} \right| \le 25^\circ ,
+\end{equation}
+cio\`e luminosit\`a, saturazione e tinta del modello HSV. Tinta e saturazione
+non cambiano con l'ombra: una faccia in ombra \`e pi\`u scura, non meno rossa.
+Il bianco della piastra e il grigio non passano. L'informazione viaggia
+nell'intensit\`a del punto (\texttt{pcl::PointXYZI}, 1 se rosso): la
+\texttt{VoxelGrid} media le intensit\`a dei punti di una cella, quindi la media
+su un oggetto \`e la sua frazione di punti rossi. La verifica dall'alto resta
+solo geometrica: da sopra la telecamera vede soprattutto la piastra bianca.
+
+Le prove del colore nei mondi \texttt{office} e \texttt{office\_test} sono
+nella sezione~\ref{sec:ris-visione}.
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{lll>{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Parametro} & \textbf{Default} & \textbf{Unit\`a} & \textbf{Significato} \\
+\midrule
+\param{reference\_frame} & \texttt{arm\_base\_link} & --- & frame delle pose pubblicate \\
+\param{floor\_frame} & \texttt{base\_footprint} & --- & frame a terra, per le quote \\
+\param{stride} & 1 & pixel & un pixel ogni \param{stride} \\
+\param{leaf\_size} & 0{,}005 & m & cella della \texttt{VoxelGrid} \\
+\param{min\_height}, \param{max\_height} & 0{,}20; 1{,}00 & m & fascia di quota tenuta \\
+\param{cluster\_tolerance} & 0{,}03 & m & distanza tra punti di un oggetto \\
+\param{min\_points} & 50 & --- & punti di un oggetto e della sua sommità \\
+\param{plane\_distance}, \param{plane\_angle} & 0{,}01; 0{,}15 & m, rad & RANSAC della sommità \\
+\param{long\_side}, \param{short\_side} & 0{,}40; 0{,}10 & m & sommità del muro \\
+\param{height} & 0{,}355 & m & sommità della piastra da terra \\
+\param{size\_tolerance} & 0{,}04 & m & su lati e quota \\
+\param{min\_red\_fraction} & 0{,}5 & --- & frazione di punti rossi \\
+\param{red\_hue\_tolerance} & 25 & gradi & tinta dal rosso puro \\
+\param{min\_saturation}, \param{min\_value} & 0{,}5; 0{,}15 & --- & saturazione, luminosit\`a \\
+\param{max\_color\_delay} & 0{,}15 & s & tra immagine a colori e di profondit\`a \\
+\bottomrule
+\end{tabularx}
+\end{center}
+Il launch non passa altri parametri al nodo oltre a \param{use\_sim\_time}:
+valgono i default del codice.
+
+Le ipotesi del rilevatore (muro dritto di misure note, nessun filtro nel
+tempo, profondità senza rumore) sono discusse nel capitolo~\ref{ch:limiti}.
+
+\section{L'action \texttt{GraspStep}}
+\label{sec:vp-graspstep}
+
+\texttt{aruco\_grasp\_node} \`e server di \topic{/arm/grasp\_step} e client di
+\topic{/arm/move\_arm}. L'interfaccia \file{GraspStep.action} di
+\texttt{husky\_ur\_interfaces} ha come goal il comando (\texttt{command}) e, per
+\texttt{place}, il lato del deposito (\texttt{side}: \texttt{left},
+\texttt{right} o vuoto, che vale sinistra); come risultato \texttt{success} e
+un messaggio con il motivo di un fallimento; come feedback l'errore di
+posizione del moto del braccio in corso. Il nodo non comanda i giunti: ogni
+moto \`e un goal di \texttt{MoveArm}, una retta cartesiana del punto di presa
+\texttt{arm\_grasp\_point} eseguita da \texttt{ros2\_kdl\_node}.
+
+\paragraph{Accettazione.} \fn{handle\_goal} rifiuta subito solo un comando
+sconosciuto, un lato sconosciuto o un passo arrivato mentre un altro \`e in
+corso. Tutti gli altri controlli sono in \fn{run\_step}, dopo l'accettazione:
+cos\`i un controllo fallito chiude il passo con \fn{abort} e un messaggio
+(per esempio \texttt{wall not visible}) che il client riceve, mentre un goal
+rifiutato non porterebbe nessun motivo. Prima di ogni passo tranne
+\texttt{attach} il nodo verifica che il server \texttt{MoveArm} sia pronto.
+
+\paragraph{Frame di presa.} Il comando \texttt{approach} congela l'ultima posa
+del muro ricevuta e ne ricava il frame di presa
+\begin{equation}
+  F = (R,\ p), \qquad R = R_z(\psi)\,R_y(\pi),
+\end{equation}
+con $p$ la posizione della piastra e $\psi$ l'imbardata del muro: l'asse $z$
+della pinza entra nella piastra, verso il basso. Del muro si tiene solo
+l'imbardata (con \fn{GetRPY}): la sommità \`e orizzontale, e rollio e beccheggio
+stimati sono solo rumore, che inclinerebbe la pinza sulla piastra. Tutte le
+pose della sequenza sono $F$ spostato di $h$ indietro lungo l'asse della pinza,
+\begin{equation}
+  F_h = (R,\ p - h\,R\hat z),
+\end{equation}
+cio\`e $h$ pi\`u in alto con la pinza verso il basso (\fn{backed\_off}). Il
+frame di deposito ha la stessa forma, con posizione
+$(x_d,\ s\,y_d,\ p_z)$ e imbardata $s\,\psi_d$, dove $(x_d, y_d)$ =
+\param{place\_position}, $\psi_d$ = \param{place\_yaw} e $s = +1$ a sinistra,
+$-1$ a destra: il deposito destro \`e lo specchio del sinistro rispetto
+all'asse della base. La quota resta quella della piastra quando il muro era a
+terra, perch\'e il pavimento \`e piano.
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{l>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{3.0cm}}
+\toprule
+\textbf{Comando} & \textbf{Condizioni} & \textbf{Azione} & \textbf{Fine} \\
+\midrule
+\texttt{approach} & posa del muro recente & congela la posa; goal $F_h$ con $h$ = \param{approach\_height} (0{,}30~m) & moto completato \\
+\texttt{grasp} & \texttt{approach} fatto, braccio arrivato, muro visibile & se il muro si \`e mosso: nuovo bersaglio e nuovo avvicinamento; altrimenti goal $F_h$ con $h = -$\param{grasp\_depth} (1~mm dentro la piastra) & moto completato; \texttt{success} falso dopo un nuovo avvicinamento \\
+\texttt{attach} & braccio arrivato, pinza sulla piastra & pubblica su \topic{/arm/gripper/attach} & stato \texttt{attached} \\
+\texttt{lift} & muro agganciato & goal $F_h$ con $h$ = \param{lift\_height} (0{,}35~m) & moto completato \\
+\texttt{place} & muro agganciato & frame di deposito sul lato \texttt{side}; goal a \param{lift\_height} sopra di esso & moto completato \\
+\texttt{lower} & muro agganciato & goal a \param{drop\_height} (8~mm) sopra il deposito & moto completato \\
+\texttt{release} & muro agganciato, braccio arrivato & pubblica su \topic{/arm/gripper/detach}; allo stato \texttt{detached}, goal a \param{retreat\_height} (0{,}25~m) sopra il deposito & moto di risalita completato \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Il goal di presa \`e 1~mm sotto la stima della piastra: il controllo porta la
+pinza sul contatto con un piccolo margine sulla stima; nelle prove il muro non
+si \`e spostato durante la discesa. \texttt{lift\_height} fa passare il fondo del muro sopra la piastra
+superiore dell'Husky; \texttt{drop\_height} lascia il muro pochi millimetri
+sopra il pavimento, cos\`i la pinza non lo spinge contro il suolo. La
+risalita parte solo quando la pinza conferma lo sgancio, non al comando:
+altrimenti il braccio potrebbe sollevare di nuovo il muro.
+
+\subsection{I controlli}
+\label{sec:vp-controlli}
+
+Il giunto di Gazebo aggancia un oggetto a qualsiasi distanza: i controlli del
+nodo fanno la parte che in un magnete vero fa la fisica.
+
+\begin{itemize}
+  \item \textbf{Braccio arrivato} (\param{arrive\_tol}, 5~mm). Il nodo legge da
+        TF la posa misurata di \texttt{arm\_grasp\_point} in
+        \texttt{arm\_base\_link} e la confronta con la posizione dell'ultimo goal
+        mandato. Se fallisce, il messaggio dice a quanti millimetri si trova la
+        pinza.
+  \item \textbf{Stima recente} (\param{max\_marker\_age}, 0{,}5~s). Un
+        rilevatore che non vede pi\`u il muro smette di pubblicare, e sul topic
+        resta l'ultima stima: senza il controllo dell'et\`a verrebbe usata una
+        posa vecchia. L'et\`a si calcola con l'orologio del nodo, in tempo
+        simulato.
+  \item \textbf{Muro spostato} (\param{move\_tol}, 1~cm; \param{yaw\_tol},
+        0{,}05~rad). Prima della discesa, \texttt{grasp} confronta la stima
+        attuale, presa dalla posa di avvicinamento, con quella congelata. Se la
+        distanza supera \param{move\_tol} o l'angolo della rotazione tra i due
+        frame supera \param{yaw\_tol}, aggiorna il bersaglio e rif\`a
+        l'avvicinamento invece di scendere; il passo finisce con
+        \texttt{success} falso e il messaggio \texttt{the wall moved}, e chi lo
+        chiama ripete \texttt{grasp}. Per questo l'avvicinamento \`e a 30~cm,
+        da dove il muro si vede ancora.
+  \item \textbf{Pinza sulla piastra} (\param{xy\_tol}, 1~cm; \param{z\_tol},
+        5~mm; \param{yaw\_tol}). Con $G$ la posa misurata della pinza,
+        $e = p_G - p$ e $a = R\hat z$ l'asse di presa, \texttt{attach} viene
+        mandato solo se
+        \begin{equation}
+          |e \cdot a| \le z_{tol}, \qquad
+          \lVert e - (e\cdot a)\,a \rVert \le xy_{tol}, \qquad
+          \angle\bigl(R^T R_G\bigr) \le yaw_{tol},
+        \end{equation}
+        cio\`e altezza lungo l'asse, centratura di traverso e angolo della
+        rotazione relativa, che con la piastra orizzontale \`e la differenza di
+        imbardata. La piastra \`e larga 10~cm e il disco della pinza ha raggio
+        4~cm: 1~cm di centratura lascia margine. Se un controllo fallisce, il
+        messaggio riporta i tre valori.
+  \item \textbf{Ordine dei comandi.} \texttt{lift}, \texttt{place},
+        \texttt{lower} e \texttt{release} richiedono lo stato
+        \texttt{attached} ricevuto da \topic{/arm/gripper/state}; \texttt{grasp}
+        e \texttt{attach} richiedono un bersaglio congelato da
+        \texttt{approach}.
+\end{itemize}
+
+L'angolo della rotazione relativa, $\angle(R_a^T R_b)$ con
+\fn{GetRotAngle} di KDL, riassume in un numero tutto l'errore di
+orientamento; per una rotazione attorno alla verticale \`e $|\Delta\psi|$. I
+controlli sono geometrici: dicono che la pinza \`e sulla piastra, non che il
+muro sia salito. La verifica del sollevamento la fa il coordinatore con il
+lidar (sezione~\ref{sec:mis-presa}).
+
+\subsection{Esecuzione e annullamento}
+\label{sec:vp-annullamento}
+
+Il nodo non ha un thread di esecuzione (sezione~\ref{sec:mis-action}):
+\fn{send\_move} manda il goal di \texttt{MoveArm} con \fn{async\_send\_goal} e
+tre callback (risposta, feedback, risultato), come nella parte client del
+tutorial di ROS~2~\cite{ros2actions}. Il feedback del moto diventa feedback del passo; il risultato del
+moto chiude il passo con \fn{finish\_step}, l'unica funzione che chiude un
+goal, con tre esiti (\texttt{enum class Outcome}: riuscito, fallito,
+annullato). Un goal rifiutato da \texttt{ros2\_kdl\_node} (per esempio oltre
+\param{max\_reach}) chiude il passo con \fn{abort}.
+
+Ogni passo pu\`o essere annullato, e l'annullamento \`e sempre accettato:
+\begin{itemize}
+  \item con un moto in corso, la richiesta viene inoltrata a
+        \texttt{ros2\_kdl\_node} (\fn{async\_cancel\_goal}), che ferma il
+        braccio sull'ultimo riferimento; il passo finisce con il risultato del
+        moto, \texttt{CANCELED};
+  \item con un goal di \texttt{MoveArm} gi\`a mandato ma non ancora accettato
+        (\texttt{move\_pending\_}), l'annullamento viene inoltrato appena
+        arriva la risposta;
+  \item senza moto, cio\`e durante \texttt{attach} o \texttt{release} in
+        attesa dello stato della pinza, un timer di 100~ms
+        (\fn{check\_cancel}) chiude il passo come annullato. Lo stato potrebbe
+        non arrivare mai, per esempio se \file{magnet\_gripper.py} rifiuta
+        l'aggancio: senza il timer il passo resterebbe aperto e tutti i
+        successivi verrebbero rifiutati.
+\end{itemize}
+
+\section{La pinza magnetica}
+\label{sec:vp-pinza}
+
+\paragraph{Giunti staccabili.} La presa è simulata con il sistema
+\texttt{DetachableJoint} di Gazebo, la ``presa magnetica'' usata anche nelle
+soluzioni MBZIRC: su richiesta crea un giunto fisso tra un link del robot e un
+link di un altro modello, e su richiesta lo toglie. Ogni istanza del sistema
+gestisce un solo modello, scritto nella sua configurazione: la macro
+\texttt{detachable\_walls} di \file{gripper.urdf.xacro} ne genera quindi una
+per ogni muro del mondo, in modo ricorsivo sulla lista dei nomi, perché Xacro
+non ha cicli. La lista arriva dall'argomento xacro \texttt{walls}, che
+\file{gazebo.launch.py} ricava dal file del mondo (sezione~\ref{sec:mondi}).
+Il link padre è \texttt{arm\_wrist\_3\_link}: convertendo l'URDF in SDF,
+Gazebo fonde nel link precedente i link uniti da giunti fissi, e flangia,
+pinza e punto di presa non esistono come link separati. Il figlio è
+\texttt{link} del modello del muro. Ogni muro ha i suoi topic
+\topic{/arm/gripper/wall\_N/attach}, \topic{/arm/gripper/wall\_N/detach} e
+\topic{/arm/gripper/wall\_N/state}, portati in ROS dal bridge insieme alla posa
+vera \topic{/model/wall\_N/pose}.
+
+Il sistema ha due comportamenti di cui il resto del progetto tiene conto. Il
+primo: aggancia l'oggetto appena il robot compare. Allo spawn il robot cade di
+circa 17~cm e trascinerebbe il muro: \file{start\_simulation.py} manda lo
+sgancio a tutti i muri mentre la simulazione è ancora in pausa, e la avvia
+solo quando tutti risultano sganciati (sezione~\ref{sec:start-sim}). Il
+secondo: l'aggancio blocca la posa relativa del momento a qualsiasi distanza,
+senza avvicinare il muro alla pinza; per questo \texttt{attach} viene chiesto
+solo a pinza appoggiata (sezione~\ref{sec:vp-controlli}).
+
+\paragraph{\file{magnet\_gripper.py}.} Gli altri nodi vedono una sola pinza,
+con i topic \topic{/arm/gripper/attach}, \topic{/arm/gripper/detach} e
+\topic{/arm/gripper/state}. Il nodo fa la parte del magnete:
+\begin{itemize}
+  \item alla richiesta di aggancio calcola la posizione orizzontale del punto di
+        presa nel mondo, componendo la posa vera della base
+        (\topic{/platform/ground\_truth}) con la trasformata
+        \texttt{base\_link}~$\to$~\texttt{arm\_grasp\_point} da TF, e cerca il
+        muro con il centro più vicino, dalle pose vere \topic{/model/<muro>/pose};
+  \item se quel muro è entro \param{max\_distance} (3~cm), come farebbe un
+        magnete, lo aggancia, altrimenti rifiuta con un avviso; l'altezza della
+        pinza sulla piastra l'ha già controllata \texttt{aruco\_grasp\_node};
+  \item inoltra su \topic{/arm/gripper/state} solo lo stato del muro tenuto,
+        dove lo leggono il nodo di presa e il controllo del braccio, che
+        aggiorna il carico del modello (sezione~\ref{sec:carico}); alla
+        richiesta di sgancio sgancia quel muro, e senza muro tenuto la
+        richiesta è ignorata.
+\end{itemize}
+Le pose vere dei muri servono solo a simulare la pinza, non a trovare i muri:
+quelli li trovano i sensori.
+
+\section{Parametri del nodo di presa}
+
+I valori sono quelli della sezione \texttt{aruco\_grasp\_node} di
+\file{husky\_ur\_control/config/kdl\_param.yaml}, passato dal launch.
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{lll>{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Parametro} & \textbf{YAML} & \textbf{Default} & \textbf{Significato} \\
+\midrule
+\param{approach\_height} & 0{,}30~m & 0{,}30 & avvicinamento sopra la piastra \\
+\param{grasp\_depth} & 0{,}001~m & 0{,}001 & goal di presa sotto la piastra \\
+\param{lift\_height} & 0{,}35~m & 0{,}35 & sollevamento e trasporto \\
+\param{drop\_height} & 0{,}008~m & 0{,}008 & appoggio sopra il pavimento \\
+\param{retreat\_height} & 0{,}25~m & 0{,}25 & risalita dopo lo sgancio \\
+\param{place\_position} & $[-0{,}10;\ 0{,}65]$~m & $[0{,}35;\ 0{,}55]$ & deposito sinistro in \texttt{arm\_base\_link} \\
+\param{place\_yaw} & 1{,}5708~rad & 1{,}5708 & imbardata del muro posato a sinistra \\
+\param{arrive\_tol} & 0{,}005~m & 0{,}005 & braccio arrivato \\
+\param{xy\_tol}, \param{z\_tol} & 0{,}01; 0{,}005~m & uguali & pinza sulla piastra \\
+\param{yaw\_tol} & 0{,}05~rad & 0{,}05 & angolo della rotazione relativa \\
+\param{move\_tol} & 0{,}01~m & 0{,}01 & muro spostato \\
+\param{max\_marker\_age} & 0{,}5~s & 0{,}5 & et\`a massima della stima \\
+\param{reference\_frame} & --- & \texttt{arm\_base\_link} & frame di goal e stime \\
+\param{gripper\_frame} & --- & \texttt{arm\_grasp\_point} & frame della pinza in TF \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Il punto di deposito \`e scritto due volte, qui e in
+\file{husky\_ur\_navigation/config/mission.yaml} (\param{deposit\_position},
+\param{deposit\_yaw}), dove il coordinatore lo usa per scegliere il lato: i
+due valori devono coincidere. Il default del codice \`e diverso, quindi il nodo
+va avviato con \file{kdl\_param.yaml}, come fa il launch.

@@ -2,131 +2,269 @@
 \label{ch:intro}
 
 \section{Il compito}
+\label{sec:compito}
 
-Il progetto realizza in simulazione un \emph{manipolatore mobile} che deve
-raggiungere un obiettivo lungo un percorso in cui alcuni passaggi sono
-ostruiti da muri leggeri. Quando la navigazione trova il passaggio bloccato:
+Il progetto realizza in simulazione un manipolatore mobile che deve
+raggiungere un punto obiettivo attraversando un ambiente in cui alcuni
+passaggi (porte, varchi tra scaffali) sono chiusi da muri leggeri. Il robot non
+può aggirarli: deve riconoscere che il passaggio è bloccato, avvicinarsi al
+muro, sollevarlo con il braccio, depositarlo a lato e riprendere la
+navigazione. Il ciclo si ripete per ogni muro incontrato lungo il percorso.
 
-\begin{enumerate}
-  \item la base mobile si allinea al muro;
-  \item il braccio localizza il muro con la telecamera al polso (prima con un
-        marker ArUco, in seguito senza marker);
-  \item il braccio afferra il muro, simulando la presa con un giunto
-        staccabile di Gazebo (\texttt{DetachableJoint}), e lo sposta fuori dal
-        percorso;
-  \item la base riprende la navigazione.
-\end{enumerate}
-
-Il robot \`e un \textbf{Clearpath Husky A200} con un braccio
-\textbf{Universal Robots UR5e} montato sulla piastra superiore. L'ambiente \`e
-ROS~2 Humble con Gazebo Fortress (Ignition Gazebo~6).
-
-\section{Base e braccio come due robot cooperanti}
-
-La consegna chiede la cooperazione tra robot. La base e il braccio sono
-trattati come due robot distinti, con controllori, sensori e topic separati:
-
+L'idea viene dal manipolatore mobile descritto da Basiri et
+al.~\cite{basiri2021} per la seconda sfida della MBZIRC 2020, in cui una base
+a quattro ruote con un braccio UR5e e una pinza magnetica preleva mattoni e
+costruisce un muro. Dal lavoro sono ripresi quattro elementi:
 \begin{itemize}
-  \item la \textbf{base} ha il lidar frontale, l'odometria delle ruote e il
-        controllore di velocit\`a; i suoi topic stanno sotto
-        \topic{/platform/\dots};
-  \item il \textbf{braccio} ha la telecamera RGB-D al polso e il controllo in
-        coppia; i suoi controller si chiamano \texttt{arm\_*} e i suoi topic
-        stanno sotto \topic{/arm/\dots}.
+  \item la \textbf{navigazione a punti di passaggio} con le costmap di ROS, un
+        planner globale basato su Dijkstra (NavFn) che può attraversare lo
+        spazio sconosciuto e un'inflazione esponenziale attorno agli
+        ostacoli;
+  \item l'\textbf{allineamento fine con il lidar}: si estrae dalla scansione il
+        segmento che corrisponde all'oggetto, si porta la base a una distanza
+        data dal suo centro e poi la si ruota fino a guardarlo;
+  \item la \textbf{visione al polso}: una telecamera RGB-D vicino
+        all'end-effector conferma il colore dell'oggetto e ne stima la posa
+        prima della presa;
+  \item la \textbf{presa magnetica}, che qui è un giunto staccabile di Gazebo
+        (\texttt{DetachableJoint}).
+\end{itemize}
+Il compito è invertito rispetto all'articolo: invece di costruire un muro, il
+robot lo toglie dal proprio cammino.
+
+\paragraph{Requisiti del corso.} La consegna del progetto
+(\file{technical\_project.pdf}) chiede un'applicazione cooperativa in Gazebo
+con ROS~2, con almeno due tipi di robot che dipendono funzionalmente l'uno
+dall'altro, un mondo costruito per l'applicazione, end-effector, plugin e
+sensori adatti al compito, e la definizione di un criterio di successo. La
+tabella dei criteri di valutazione premia, a parità di altre condizioni, le
+action rispetto a topic e servizi, il controllo del braccio in coppia,
+il moto cartesiano, la navigazione basata sulla visione, la visione senza
+marker e un unico launch configurabile. Le scelte descritte in questo documento
+seguono queste indicazioni: controllo in coppia con dinamica inversa, moto in
+linea retta nello spazio cartesiano, interfacce tra i sottosistemi come action,
+muri riconosciuti sia con un marker ArUco sia dalla sola immagine di
+profondità, un launch con argomenti per mondo, mappa e tipo di visione.
+
+\section{Il sistema in sintesi}
+\label{sec:sistema}
+
+La figura~\ref{fig:sistema} mostra i cinque blocchi del sistema e le
+interfacce principali tra di essi.
+
+\begin{figure}[htb]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  blk/.style={draw, rounded corners, align=center, font=\small,
+              minimum height=1.3cm, inner sep=4pt},
+  arr/.style={-{Latex[length=2mm]}, thick},
+  lbl/.style={font=\scriptsize, align=center, fill=white, inner sep=1pt}]
+  % blocks
+  \node[blk, fill=yellow!15, minimum width=5.6cm] (coord) at (7.5,6.0)
+    {\textbf{Coordinatore della missione}\\ \file{mission\_coordinator.py}};
+  \node[blk, fill=green!10, minimum width=4.4cm] (base) at (2.2,2.8)
+    {\textbf{Base e navigazione}\\ Nav2, AMCL / \texttt{slam\_toolbox}\\
+     EKF, \texttt{twist\_mux}\\ \texttt{laser\_align\_node}};
+  \node[blk, fill=blue!8, minimum width=4.4cm] (arm) at (12.8,2.8)
+    {\textbf{Controllo del braccio}\\ \texttt{ros2\_kdl\_node}\\
+     \texttt{aruco\_grasp\_node}\\ \file{magnet\_gripper.py}};
+  \node[blk, fill=red!8, minimum width=3.6cm] (vis) at (7.5,2.8)
+    {\textbf{Visione}\\ \texttt{aruco\_ros single}\\ \texttt{wall\_detector\_node}};
+  \node[blk, fill=orange!15, minimum width=15cm] (sim) at (7.5,-0.6)
+    {\textbf{Simulazione}: Gazebo Fortress, \texttt{ign\_ros2\_control}
+     (\texttt{controller\_manager}), \texttt{ros\_gz\_bridge}};
+  % coordinator <-> subsystems
+  \draw[arr] ([yshift=0.3cm]coord.west) -| ([xshift=-1.6cm]base.north);
+  \node[lbl, anchor=south] at (2.4,6.4)
+    {\texttt{navigate\_to\_pose}\\ \texttt{/platform/align\_base}};
+  \draw[arr] ([xshift=1.6cm]base.north) |- ([yshift=-0.3cm]coord.west);
+  \node[lbl, anchor=west] at (3.9,4.3) {\texttt{/map}\\ \texttt{/wall\_segments}};
+  \draw[arr] (coord.east) -| node[lbl, pos=0.3]
+    {\texttt{/arm/move\_arm}\\ \texttt{/arm/grasp\_step}} (arm.north);
+  \draw[arr] (vis.north) -- node[lbl] {\texttt{/wall\_detector/far}} (coord.south);
+  % vision -> arm
+  \draw[arr] (vis.east) -- node[lbl, above=2pt] {posa\\ del muro} (arm.west);
+  % simulation <-> base
+  \draw[arr] ([xshift=-1.4cm]sim.north -| base.south) -- node[lbl]
+    {\texttt{/platform/scan}\\ \texttt{/platform/imu}} ([xshift=-1.4cm]base.south);
+  \draw[arr] ([xshift=1.0cm]base.south) -- node[lbl]
+    {\texttt{/platform/cmd\_}\\ \texttt{vel\_unstamped}} ([xshift=1.0cm]sim.north -| base.south);
+  % simulation <-> vision
+  \draw[arr] (sim.north -| vis.south) -- node[lbl] {\texttt{/arm/camera/*}} (vis.south);
+  % simulation <-> arm
+  \draw[arr] ([xshift=-1.2cm]sim.north -| arm.south) -- node[lbl]
+    {\texttt{/platform/}\\ \texttt{joint\_states}} ([xshift=-1.2cm]arm.south);
+  \draw[arr] ([xshift=1.0cm]arm.south) -- node[lbl]
+    {coppie,\\ pinza} ([xshift=1.0cm]sim.north -| arm.south);
+\end{tikzpicture}
+\caption{Blocchi del sistema e interfacce principali. Le frecce dal
+coordinatore sono action; le altre sono topic. Il coordinatore legge anche
+\topic{/map} e \topic{/wall\_segments} per riconoscere il passaggio bloccato.}
+\label{fig:sistema}
+\end{figure}
+
+\begin{description}[style=nextline, leftmargin=1.2em]
+  \item[Simulazione.] Gazebo Fortress simula il robot e il mondo; il plugin
+        \texttt{ign\_ros2\_control} esegue dentro Gazebo il
+        \texttt{controller\_manager} con i controller della base e del
+        braccio. I bridge di \texttt{ros\_gz\_bridge} portano in ROS orologio,
+        sensori, stato della pinza e pose vere dei muri, e verso Gazebo i
+        comandi della pinza (modello e mondi nel capitolo~\ref{ch:modello},
+        avvio nel capitolo~\ref{ch:avvio}).
+  \item[Base e navigazione.] Nav2 pianifica e segue il percorso sulla mappa
+        salvata con AMCL oppure, in un ambiente mai visto, sulla mappa
+        costruita da \texttt{slam\_toolbox}. L'EKF di
+        \texttt{robot\_localization} fonde odometria delle ruote e giroscopio.
+        \texttt{laser\_align\_node} allinea la base davanti al muro con la
+        scansione e pubblica i segmenti lunghi quanto un muro
+        (\topic{/wall\_segments}). \texttt{twist\_mux} sceglie quale comando
+        di velocità arriva alle ruote (odometria nel
+        capitolo~\ref{ch:odometria-base}, navigazione nel
+        capitolo~\ref{ch:navigazione-base}).
+  \item[Controllo del braccio.] \texttt{ros2\_kdl\_node} esegue moti in linea
+        retta del punto di presa (action \topic{/arm/move\_arm}) con
+        inversione cinematica e dinamica inversa
+        (capitolo~\ref{ch:braccio}). \texttt{aruco\_grasp\_node} scompone la
+        presa in passi (action \topic{/arm/grasp\_step}) e controlla con TF che
+        la pinza sia dove deve essere. \file{magnet\_gripper.py} sceglie quale
+        giunto staccabile agganciare (capitolo~\ref{ch:visione-presa}).
+  \item[Visione.] La posa del muro viene dal marker ArUco
+        (\texttt{aruco\_ros}, topic \topic{/aruco\_single/pose}) o, senza
+        marker, dalla nuvola di punti della telecamera di profondità
+        (\texttt{wall\_detector\_node}, topic \topic{/wall\_detector/pose}).
+        Lo stesso nodo segnala i muri visti da lontano
+        (\topic{/wall\_detector/far}), riconosciuti da forma e colore
+        (capitolo~\ref{ch:visione-presa}).
+  \item[Coordinatore.] \file{mission\_coordinator.py} esegue la missione
+        passo per passo come client delle action: navigazione fino al
+        passaggio bloccato, allineamento, osservazione, presa, deposito,
+        ripresa della navigazione. Ogni passo ha un timeout e la missione si
+        ferma al primo errore dicendo dove (capitolo~\ref{ch:missione-muri}).
+\end{description}
+
+\paragraph{Struttura del documento.} Il capitolo~\ref{ch:ambiente} descrive
+l'ambiente Docker, il~\ref{ch:modello} il modello del robot e i mondi, il~\ref{ch:matematica}
+i modelli matematici usati dal codice, il~\ref{ch:avvio} l'avvio della
+simulazione. Seguono i sottosistemi: controllo del braccio
+(capitolo~\ref{ch:braccio}), visione e presa (capitolo~\ref{ch:visione-presa}),
+odometria (capitolo~\ref{ch:odometria-base}), navigazione
+(capitolo~\ref{ch:navigazione-base}) e missione
+(capitolo~\ref{ch:missione-muri}). Il capitolo~\ref{ch:risultati} raccoglie
+tutti i risultati misurati, il~\ref{ch:limiti} limiti e sviluppi. Le
+appendici danno i comandi d'uso (appendice~\ref{app:uso}), l'elenco dei file
+(appendice~\ref{app:file}) e l'origine del codice
+(appendice~\ref{app:origine}).
+
+\section{Base e braccio come robot cooperanti}
+\label{sec:cooperazione}
+
+La consegna chiede almeno due tipi di robot che cooperano. Base e braccio sono
+montati sullo stesso telaio, ma sono trattati come due robot distinti: un
+robot mobile a guida differenziale con lidar, IMU e odometria, e un
+manipolatore a sei giunti controllato in coppia con la propria telecamera. I
+controller hanno prefissi diversi (\texttt{platform\_*}, \texttt{arm\_*}),
+così come i topic (\topic{/platform/\dots}, \topic{/arm/\dots}), e i due
+sottosistemi comunicano solo attraverso action e topic espliciti.
+
+La dipendenza è funzionale in entrambe le direzioni:
+\begin{itemize}
+  \item il braccio raggiunge il muro solo se la base si ferma alla distanza
+        giusta e lo guarda di fronte: la portata utile dell'UR5e è di circa
+        0{,}8~m dalla sua base, e l'allineamento porta la faccia del muro a
+        0{,}75~m dal centro della base;
+  \item la base non può proseguire finché il braccio non ha liberato il
+        passaggio, e il coordinatore controlla nella scansione che il muro
+        sollevato sia davvero sparito prima di ripartire;
+  \item la telecamera del braccio, nella posa di trasporto, guarda in avanti e
+        conferma alla navigazione che l'ostacolo davanti alla base è un muro
+        da togliere (ambiente senza mappa);
+  \item il lato del deposito è scelto dalla mappa della base, così il muro
+        non viene posato su un ostacolo.
 \end{itemize}
 
-I due dipendono l'uno dall'altro: il braccio non raggiunge il muro se la base
-non si avvicina e non si allinea, e la base non pu\`o proseguire finch\'e il
-braccio non ha liberato il passaggio. In Gazebo formano un unico modello, e
-per questo condividono un solo \texttt{controller\_manager}
-(sezione~\ref{sec:cm}).
+Il fatto che i due robot siano un solo modello in Gazebo e un solo URDF è
+discusso nella sezione~\ref{sec:urdf-unico}.
 
-\section{Organizzazione per fasi}
+\section{Fasi di sviluppo}
+\label{sec:fasi}
 
-Il lavoro \`e diviso in fasi incrementali; ognuna termina con un risultato
-verificabile in simulazione e con un commit.
+Il lavoro è stato svolto per fasi incrementali, ognuna chiusa da un risultato
+verificato in simulazione e da un commit. Il resto del documento descrive il
+sistema per sottosistemi, come funziona oggi; la tabella serve solo a
+collocare nel tempo le scelte citate.
 
-\begin{center}
-\begin{tabularx}{\textwidth}{lXc}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}lX@{}}
 \toprule
-\textbf{Fase} & \textbf{Contenuto} & \textbf{Stato} \\
+\textbf{Fase} & \textbf{Contenuto} \\
 \midrule
-0  & Ambiente di sviluppo: Docker, Gazebo Fortress, dipendenze & fatto \\
-1a & Base Husky in Gazebo, comandata con \texttt{ros2\_control} & fatto \\
-1b & Braccio UR5e montato sulla base & fatto \\
-1c & Sensori: lidar 2D frontale, telecamera RGB-D al polso & fatto \\
-2a & Classi KDL del corso nel workspace & fatto \\
-2b & Controllo in coppia del braccio con dinamica inversa KDL, avvio in pausa & fatto \\
-2c & Traiettoria cartesiana con il planner del corso & fatto \\
-2d & Presa con giunto staccabile, orientamento, carico nel modello & fatto \\
-3  & Visione: posa del muro da marker ArUco, presa con controlli & fatto \\
-4  & Base: mondo, mappa, Nav2, passaggio bloccato, allineamento con il laser & fatto \\
-5  & Integrazione: action, coordinatore della missione, launch unico & fatto \\
-6.0 & Codice pronto per le estensioni (sezione~\ref{sec:coesione}) & fatto \\
-6.1 & Odometria con \texttt{robot\_localization} (capitolo~\ref{ch:odometria}) & fatto \\
-6.2 & Navigazione senza mappa, velocit\`a massima (capitolo~\ref{ch:senza-mappa}) & fatto \\
-6.3 & Visione senza marker, missione senza mappa (capitoli~\ref{ch:senza-marker} e~\ref{ch:piu-muri}) & fatto \\
-6.4 & Pi\`u muri, colore, lato del deposito, capannone con arredi (capitolo~\ref{ch:piu-muri}) & fatto \\
-6  & Altre estensioni (sezione~\ref{sec:estensioni}) & da fare \\
+0   & Ambiente Docker con Gazebo Fortress e le dipendenze del progetto, GPU \\
+1a--1c & Base Husky con \texttt{ros2\_control}; UR5e sulla base; lidar e telecamera RGB-D \\
+2a--2b & Classi KDL del corso; controllo in coppia con dinamica inversa; avvio in pausa \\
+2c  & Retta cartesiana con CLIK; passaggio al nodo \texttt{ros2\_kdl\_node} del corso \\
+2d  & Pinza con giunto staccabile, controllo dell'orientamento, carico nel modello \\
+3   & Posa del muro dal marker ArUco, sequenza di presa con controlli \\
+4   & Mondo \texttt{arena}, mappa, AMCL e Nav2, passaggio bloccato, allineamento con il lidar \\
+5   & Action, coordinatore della missione, launch unico \\
+6.0--6.2 & Codice pronto per le estensioni; EKF; navigazione senza mappa \\
+6.3 & Visione senza marker (PCL), missione in un ambiente mai mappato \\
+6.4 & Più muri, colore, lato del deposito, mondo \texttt{warehouse},
+      avvio a controller pronti, fisica a 3~ms; poi \texttt{twist\_mux} \\
+revisione & Libreria KDL ridotta, nodo del braccio più robusto, mappa rigenerata
+      con \file{explore.launch.py}, parametri di Nav2 ripuliti \\
 \bottomrule
 \end{tabularx}
 \end{center}
 
-Questo documento descrive il braccio (controllo in coppia, pose cartesiane,
-presa e visione), la base che mappa, naviga, riconosce il passaggio bloccato e
-si allinea al muro, la missione eseguita da un coordinatore attraverso action
-ROS~2 da un solo launch (capitolo~\ref{ch:integrazione}) e le estensioni della
-fase 6: odometria con EKF, navigazione e missione in un ambiente mai mappato,
-muri senza marker riconosciuti da forma e colore, pi\`u muri
-(capitoli~\ref{ch:odometria}--\ref{ch:piu-muri}). I criteri di
-successo sono definiti; la loro misura su prove ripetute \`e ancora da fare. L'origine di ogni file di codice (corso, librerie, scritto per il
-progetto) \`e nell'appendice~\ref{app:origine}.
+La revisione finale non aggiunge funzioni: riduce le classi KDL a ciò che il
+controllo usa (retta, leggi orarie trapezoidale e cubica, CLIK, dinamica
+inversa), rende il nodo del braccio indipendente dal ritmo dei messaggi
+(capitolo~\ref{ch:braccio}), accelera le funzioni sulla mappa e
+rigenera la mappa salvata in modo che sia allineata al mondo di Gazebo.
 
 \section{Struttura del repository}
+\label{sec:repo}
 
 \begin{lstlisting}
 Progetto-ROBOTICS-LAB/
-|-- start.sh                  avvia il container e compila il workspace
-|-- connect.sh                apre un altro terminale nel container
-|-- docker_scripts/           Dockerfile e script del corso
-`-- src/                      pacchetti ROS 2 (montati nel container)
-    |-- husky_ur_description/ descrizione del robot, controller, mondi, launch
-    |   |-- config/controllers.yaml
-    |   |-- config/localization.yaml     EKF: ruote e giroscopio
-    |   |-- config/twist_mux.yaml        sorgenti dei comandi della base
-    |   |-- launch/gazebo.launch.py      robot in Gazebo (come iiwa.launch.py)
-    |   |-- models/wall/, wall_plain/    il muro, con e senza marker
-    |   |-- models/                      arredi di warehouse (Gazebo Fuel)
-    |   |-- scripts/start_simulation.py  avvio a controller pronti
-    |   |-- scripts/magnet_gripper.py    pinza con un giunto per muro
-    |   |-- worlds/arena.sdf             due stanze, porta chiusa dal muro
-    |   |-- worlds/wall.sdf, wall_plain.sdf  il muro davanti al robot (solo braccio)
-    |   |-- worlds/office.sdf            mai mappato, due muri (office_test: blocco grigio)
-    |   |-- worlds/warehouse.sdf         capannone mai mappato, tre muri
-    |   `-- urdf/
-    |       |-- husky_ur.urdf.xacro      base + braccio + sensori + pinza
-    |       |-- arm.ros2_control.xacro   interfacce ros2_control del braccio
-    |       |-- sensors.urdf.xacro       lidar, telecamera, sistema Sensors
-    |       `-- gripper.urdf.xacro       pinza magnetica, DetachableJoint
-    |-- husky_ur_control/     controllo (struttura di ros2_kdl_package)
-    |   |-- config/kdl_param.yaml        parametri dei due nodi
-    |   |-- launch/husky_ur_kdl.launch.py  robot, nodi, aruco_ros (come iiwa_kdl)
-    |   |-- include/          classi KDL del corso
-    |   `-- src/
-    |       |-- ros2_kdl_node.cpp        nodo del corso adattato all'UR5e (action MoveArm)
-    |       |-- aruco_grasp_node.cpp     presa dalla posa del marker (action GraspStep)
-    |       |-- wall_detector_node.cpp   posa del muro dalla profondita (PCL)
-    |       |-- kdl_robot.cpp   kdl_control.cpp   kdl_planner.cpp
-    |-- husky_ur_interfaces/  action (struttura di ros2_package_interfaces)
-    |   `-- action/           MoveArm, AlignBase, GraspStep
-    `-- husky_ur_navigation/  mappa e navigazione (struttura di ros2_fra2mo)
-        |-- config/slam.yaml   navigation.yaml   parametri del corso adattati
-        |-- launch/husky_slam.launch.py         SLAM senza il muro
-        |-- launch/husky_navigation.launch.py   AMCL o SLAM (use\_slam), Nav2, ponte, RViz
-        |-- launch/mission.launch.py            missione completa
-        |-- maps/arena.pgm, arena.yaml          mappa dell'arena
-        |-- rviz/                               viste del corso
-        |-- scripts/blocked_passage.py          goal e passaggio bloccato
-        |-- scripts/mission_coordinator.py      coordinatore della missione
-        `-- src/laser_align_node.cpp            allineamento (action AlignBase)
+|-- start.sh, connect.sh       avvio del container / altro terminale
+|-- docker_scripts/            Dockerfile e script del corso (adattati)
+|-- DOC/                       questa documentazione (LaTeX)
+`-- src/                       pacchetti ROS 2, montati nel container
+    |-- husky_ur_description/  robot, controller, mondi, avvio
+    |   |-- config/            controllers.yaml, localization.yaml,
+    |   |                      twist_mux.yaml
+    |   |-- launch/gazebo.launch.py
+    |   |-- models/            wall, wall_plain, arredi (Gazebo Fuel)
+    |   |-- scripts/           start_simulation.py, magnet_gripper.py
+    |   |-- urdf/              husky_ur, arm.ros2_control, sensors, gripper
+    |   `-- worlds/            arena, wall, wall_plain, office,
+    |                          office_test, warehouse
+    |-- husky_ur_control/      braccio e visione
+    |   |-- config/kdl_param.yaml
+    |   |-- launch/husky_ur_kdl.launch.py
+    |   |-- include/, src/     kdl_robot, kdl_control, kdl_planner, utils.h
+    |   `-- src/               ros2_kdl_node, aruco_grasp_node,
+    |                          wall_detector_node
+    |-- husky_ur_interfaces/   action MoveArm, GraspStep, AlignBase
+    `-- husky_ur_navigation/   mappa, navigazione, missione
+        |-- config/            navigation.yaml, slam.yaml, mission.yaml
+        |-- launch/            husky_navigation, husky_slam, mission,
+        |                      explore
+        |-- maps/              arena.pgm, arena.yaml
+        |-- rviz/              viste di RViz
+        |-- scripts/           blocked_passage.py, mission_coordinator.py,
+        |                      explore_arena.py
+        `-- src/               laser_align_node.cpp
 \end{lstlisting}
+
+La divisione in pacchetti segue quella dei pacchetti del corso:
+\texttt{husky\_ur\_description} ha il ruolo di
+\texttt{ros2\_sensors\_and\_actuators} (robot e mondo),
+\texttt{husky\_ur\_control} quello di \texttt{ros2\_kdl\_package}
+(controllo del braccio), \texttt{husky\_ur\_interfaces} quello di
+\texttt{ros2\_package\_interfaces} (action) e \texttt{husky\_ur\_navigation}
+quello di \texttt{ros2\_fra2mo} (navigazione). Il pacchetto del controllo
+include il launch del robot, quindi dipende dalla descrizione e non il
+contrario: le due dipendenze insieme formerebbero un ciclo, che colcon
+rifiuta.

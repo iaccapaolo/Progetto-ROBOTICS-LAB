@@ -1,0 +1,476 @@
+\chapter{Verifiche e risultati}
+\label{ch:risultati}
+
+Questo capitolo raccoglie, sottosistema per sottosistema, le prove eseguite in
+simulazione: che cosa \`e stato provato, come, i numeri misurati e l'esito.
+I numeri vengono dalle prove registrate durante lo sviluppo; nessun valore \`e
+stato stimato a posteriori. Le prove sono state fatte con la GUI di Gazebo o in
+container senza grafica (\param{gz\_args} con \texttt{-s},
+appendice~\ref{app:uso}), controllando i messaggi dei nodi, la posa vera della
+simulazione (\topic{/platform/ground\_truth}, \texttt{ign model -p}) e le viste
+di RViz.
+
+\section{Validità delle misure rispetto al codice attuale}
+\label{sec:ris-validita}
+
+Tre avvertenze valgono per tutto il capitolo.
+\begin{itemize}
+  \item \emph{Passo della fisica.} La configurazione attuale usa un passo di
+        3~ms in tutti i mondi (\texttt{max\_step\_size} 0{,}003), con i
+        controller e il nodo del braccio a 333~Hz. Le prove indicate con 1 o
+        2~ms sono precedenti e non sono state ripetute.
+  \item \emph{Riorganizzazione della libreria KDL e del nodo del braccio.}
+        Le prove del braccio sono anteriori alla riduzione della libreria
+        (solo retta, CLIK e dinamica inversa nello spazio dei giunti) e alla
+        nuova gestione del periodo di controllo. Dopo la modifica \`e stato
+        verificato che il modello produce le stesse uscite e che gli errori dei
+        moti \texttt{MoveArm} sono invariati: i risultati restano validi.
+        Lo stesso vale per le funzioni sulla mappa di \file{blocked\_passage.py}
+        e \file{mission\_coordinator.py}, che danno le stesse decisioni di
+        prima, 20--80 volte pi\`u in fretta (per esempio \fn{deposit\_side} da
+        17~ms a 0{,}2~ms su una mappa di $30 \times 30$~m).
+  \item \emph{Mappa salvata.} I risultati della navigazione con la mappa
+        salvata (sezione~\ref{sec:ris-navigazione}) sono stati misurati con la
+        mappa precedente, ruotata di $5{,}44^\circ$ e spostata di circa 0{,}3~m
+        rispetto al mondo, compensata in parte da un'imbardata iniziale di AMCL
+        di 0{,}087~rad. La mappa attuale, rigenerata con
+        \file{explore.launch.py}, \`e allineata al mondo e AMCL parte da
+        $(0, 0, 0)$; le prove complete con la nuova mappa sono ancora da
+        ripetere (capitolo~\ref{ch:limiti}).
+\end{itemize}
+
+\section{Modello, controller e sensori}
+\label{sec:ris-sensori}
+
+\paragraph{Che cosa e come.} Avvio del robot con \file{husky\_ur\_kdl.launch.py},
+controllo dei controller con \texttt{ros2 control list\_controllers}, frequenza
+e frame dei topic con \texttt{ros2 topic hz} e \texttt{ros2 topic echo},
+confronto delle distanze misurate con la geometria nota.
+
+\paragraph{Risultati.}
+\begin{itemize}
+  \item \texttt{joint\_state\_broadcaster}, \texttt{platform\_velocity\_controller}
+        e \texttt{arm\_effort\_controller} risultano attivi; la base si muove
+        da tastiera anche con il braccio montato.
+  \item \emph{Lidar} (\topic{/platform/scan}, frame \texttt{lidar\_link}):
+        circa 10~Hz. Una scatola con la faccia a 1{,}67~m dal centro della base
+        \`e misurata a 1{,}14~m, come atteso con il lidar 0{,}53~m davanti al
+        centro.
+  \item \emph{Telecamera al polso}: con la configurazione di allora
+        ($640 \times 480$, 15~Hz) arrivavano 14--15 immagini al secondo e la
+        vista seguiva il polso. Oggi la telecamera \`e a $320 \times 240$ e
+        10~Hz, per alleggerire la simulazione.
+  \item \emph{IMU} (\topic{/platform/imu}): circa 97~Hz; da ferma velocit\`a
+        angolare dell'ordine di $10^{-4}$~rad/s e accelerazione verticale di
+        9{,}78~m/s$^2$.
+  \item \emph{Avvio}: con l'attesa fissa di 5~s usata all'inizio il braccio
+        \`e caduto in 1 avvio su 8; con \file{start\_simulation.py}, che avvia
+        la simulazione solo a controller configurati e pinza sganciata, in
+        nessuno di 8.
+\end{itemize}
+\paragraph{Esito.} Superata.
+
+\section{Braccio: mantenimento della posa e traiettorie}
+\label{sec:ris-braccio}
+
+\paragraph{Che cosa e come.} Il nodo \texttt{ros2\_kdl\_node} stampa a fine
+moto la statistica dell'errore (\texttt{Motion completed}: media, massimo e
+valore finale degli errori di posizione e di orientamento del punto di presa
+rispetto al riferimento del planner). I goal sono stati mandati a braccio fermo
+sul topic \topic{/arm/goal\_pose} o come goal dell'action \texttt{MoveArm}.
+
+\paragraph{Mantenimento della posa.} Il braccio non cade all'avvio, grazie alla
+compensazione della gravit\`a dal primo passo; a base ferma i giunti restano
+entro circa $10^{-6}$~rad dal riferimento, con la base che accelera e curva
+entro pochi milliradianti.
+
+\paragraph{Retta senza rotazione.} Prima prova della traiettoria cartesiana
+(fase 2c, fisica a 1~ms), fatta con la versione di allora del nodo: retta di
+15~cm in avanti e 15~cm in basso, in 4~s, misurata sulla flangia. Con la base
+ferma l'errore di posizione resta sotto 0{,}11~mm.
+
+\begin{center}
+\begin{tabular}{lcc}
+\toprule
+Prova & Errore massimo & Errore finale \\
+\midrule
+profilo trapezoidale, base ferma & 0{,}10~mm & 0{,}01~mm \\
+profilo cubico, base ferma & 0{,}10~mm & 0{,}01~mm \\
+trapezoidale, base in curva a 0{,}8~m/s & 10{,}6~mm & 0{,}08~mm \\
+trapezoidale senza attesa iniziale & 30--50~mm & --- \\
+\bottomrule
+\end{tabular}
+\end{center}
+Il picco con la base in moto viene dall'accelerazione della base, che il
+modello KDL non contiene; per questo nella missione il braccio si muove solo a
+base ferma. L'ultima riga motiva il parametro \param{start\_delay} (2~s): il
+robot nasce 0{,}3~m sopra il pavimento e la traiettoria non deve partire
+mentre cade.
+
+\paragraph{Rette con rotazione, senza carico e con carico.} Prove della fase
+2d nel mondo \file{wall.sdf}, con il profilo trapezoidale, sul punto di presa
+\texttt{arm\_grasp\_point}:
+
+\begin{center}\small
+\begin{tabular}{lccc}
+\toprule
+Moto & Rotazione & Err. pos. max / finale & Err. orient. max \\
+\midrule
+\multicolumn{4}{l}{\emph{senza carico}} \\
+allineamento al muro & $20^\circ$ & $<0{,}001$~mm & $2\cdot10^{-5}$~rad \\
+discesa sulla piastra & --- & 0{,}010 / 0{,}007~mm & $2\cdot10^{-5}$~rad \\
+spostamento con imbardata & $70^\circ$ & 0{,}015 / 0{,}008~mm & $7\cdot10^{-5}$~rad \\
+inclinazione di $30^\circ$ & $94^\circ$ & 0{,}015 / 0{,}007~mm & $9\cdot10^{-5}$~rad \\
+\multicolumn{4}{l}{\emph{con il muro di 1~kg agganciato e nel modello}} \\
+sollevamento & --- & 0{,}235 / 0{,}014~mm & $2\cdot10^{-3}$~rad \\
+spostamento al deposito & $70^\circ$ & 0{,}035 / 0{,}026~mm & $3\cdot10^{-4}$~rad \\
+discesa a terra & --- & 0{,}021 / 0{,}016~mm & $7\cdot10^{-5}$~rad \\
+\bottomrule
+\end{tabular}
+\end{center}
+Il picco del sollevamento \`e subito dopo l'aggancio, quando il giunto fisso
+della pinza si chiude con un piccolo urto. Senza il carico nel modello
+dinamico, in una prova della stessa fase, l'errore durante il trasporto
+arrivava a circa 10~mm con un'oscillazione lenta del polso, di periodo circa
+5~s: da qui l'aggiunta del carico al
+modello KDL quando la pinza \`e agganciata. Un goal a 0{,}92~m dalla base del
+braccio \`e rifiutato (\param{max\_reach} 0{,}80~m).
+
+\paragraph{Configurazione attuale (moti di 1~s, fisica a 3~ms).} Misure dalla
+missione nel mondo \texttt{warehouse}:
+\begin{itemize}
+  \item moti senza carico: errore finale entro 0{,}3~mm;
+  \item trasporto del muro al deposito (1~kg, rotazione di $90^\circ$), il
+        moto pi\`u impegnativo: errore finale 0{,}85--1{,}37~mm, con un picco
+        di 4{,}6~mm e 24~mrad durante il moto; lo stesso moto finiva con
+        1{,}5--1{,}8~mm con la fisica a 1~ms e 3{,}5~mm con 2~ms, nell'arena;
+  \item ritorni dal deposito entro 1{,}1~mm; il moto successivo torna a 0{,}3~mm.
+\end{itemize}
+Nelle tre missioni nell'arena con la fisica a 1~ms (sezione~\ref{sec:ris-missione})
+i moti del braccio finivano con meno di 0{,}6~mm di errore, tranne il trasporto
+al deposito (1{,}5--1{,}8~mm).
+
+\paragraph{Action \texttt{MoveArm}.} Goal di osservazione \texttt{SUCCEEDED}
+con errore finale di 6~$\mu$m; goal a 0{,}81~m dalla base del braccio
+rifiutato; annullamento a met\`a moto con il braccio fermo sul posto e goal
+successivo accettato.
+
+\paragraph{Esito.} Superata. Gli errori finali sono sotto le tolleranze della
+presa (\param{arrive\_tol} 5~mm) con un margine di almeno tre volte anche nel
+trasporto con carico.
+
+\section{Presa}
+\label{sec:ris-presa}
+
+\paragraph{Che cosa e come.} Sequenza di \texttt{aruco\_grasp\_node}
+(\texttt{approach}, \texttt{grasp}, \texttt{attach}, \texttt{lift},
+\texttt{place}, \texttt{lower}, \texttt{release}), prima con goal di posa
+scritti a mano, poi con l'action \texttt{GraspStep}, nel mondo \file{wall.sdf}
+e nelle missioni.
+
+\paragraph{Risultati.}
+\begin{itemize}
+  \item Con i goal a mano il muro \`e stato posato in $(0{,}593;\ 0{,}558)$
+        contro circa $(0{,}60;\ 0{,}55)$ atteso: lo scarto di circa 1~cm era
+        dovuto alla base, arretrata di 7{,}7~mm cadendo allo spawn, che i goal
+        scritti a mano non vedevano. Con la posa misurata dalla visione lo
+        scarto sparisce.
+  \item Con \texttt{GraspStep} i sette passi terminano con \texttt{SUCCEEDED};
+        nelle missioni nei mondi \texttt{office} e \texttt{warehouse} la presa
+        \`e riuscita sempre al primo tentativo.
+  \item \emph{Verifica dopo il sollevamento}, nel mondo \texttt{wall} con i
+        passi a mano: con il muro rimasto a terra il controllo del coordinatore
+        lo trova ancora nella scansione, la pinza lo sgancia e il braccio torna
+        all'osservazione; ripetendo la presa il muro sale e il controllo lo
+        conferma.
+  \item \emph{Lato del deposito}, su mappe sintetiche: parete a 0{,}80~m sulla
+        sinistra $\to$ destra; ostacoli sui due lati $\to$ missione fermata;
+        muro gi\`a posato o celle sconosciute a sinistra $\to$ destra; base
+        ruotata di $90^\circ$ $\to$ lato corretto. Il deposito a destra \`e
+        stato provato anche con la sequenza a mano nel mondo \texttt{wall}.
+\end{itemize}
+\paragraph{Esito.} Superata. Il contatto tra pinza e piastra non \`e misurato
+(capitolo~\ref{ch:limiti}).
+
+\section{Visione}
+\label{sec:ris-visione}
+
+\paragraph{Marker ArUco.} Posa stimata da \texttt{aruco\_ros} dalla posa di
+osservazione, a braccio fermo, confrontata con la posa vera da Gazebo espressa
+in \texttt{arm\_base\_link}:
+\begin{center}
+\begin{tabular}{lccc}
+\toprule
+& $x$ & $y$ & $z$ \\
+\midrule
+errore & 0{,}6~mm & 0{,}2~mm & 1{,}5~mm \\
+\bottomrule
+\end{tabular}
+\qquad
+\begin{tabular}{lc}
+\toprule
+& imbardata \\
+\midrule
+errore & 0{,}003~rad \\
+\bottomrule
+\end{tabular}
+\end{center}
+A 15~cm sopra il muro il marker esce dall'immagine; a 30~cm \`e riconosciuto
+anche con la pinza ruotata di $\pm 20^\circ$ e spostata di qualche centimetro,
+e la posa in \texttt{arm\_base\_link} resta ferma mentre la telecamera si
+muove. Da qui \param{approach\_height} 0{,}30~m e la posa di osservazione a
+0{,}40~m, che lascia margine all'errore laterale della base dopo
+l'allineamento.
+
+\paragraph{Senza marker (profondit\`a e PCL).} Stessa posa del muro stimata
+da \texttt{wall\_detector\_node} e da \texttt{aruco\_ros} dalla stessa posa di
+osservazione, in \texttt{arm\_base\_link}:
+\begin{center}\small
+\begin{tabular}{lccc}
+\toprule
+ & ArUco & Profondità & Differenza \\
+\midrule
+$x$ & 0{,}55877~m & 0{,}55877~m & 0{,}007~mm \\
+$y$ & 0{,}00224~m & 0{,}00236~m & 0{,}12~mm \\
+$z$ & $-0{,}00239$~m & $-0{,}00118$~m & 1{,}2~mm \\
+imbardata & 0{,}3542~rad & 0{,}3521~rad & $0{,}12^\circ$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+Le differenze sono 50--100 volte più piccole delle tolleranze della presa,
+e la sequenza di presa funziona con la posa dalla profondità. La stima dalla
+profondità è più vicina all'imbardata nominale del muro (0{,}35~rad) perché
+la sommità (40~cm) è più lunga del marker (8~cm). Il rilevatore
+produceva 10 pose al secondo con 0{,}025~s di ritardo, misurati quando il
+pacchetto era ancora compilato senza ottimizzazioni (oggi \texttt{Release}).
+
+\paragraph{Riconoscimento da lontano.} Nel mondo \texttt{office} il muro \`e
+stato accettato con il 91--100\% di punti rossi da 1 a 4{,}2~m; in
+\texttt{office\_test} il blocco grigio con la forma del muro \`e stato
+scartato (0\% di punti rossi). Nel mondo \texttt{warehouse} la telecamera ha
+stimato l'imbardata di \texttt{wall\_2} in 1{,}03~rad invece di $-0{,}26$
+(muro visto in parte); la normale corretta \`e venuta dalla scansione
+(sezione~\ref{sec:ris-allineamento}).
+
+\paragraph{Esito.} Superata vicino al muro; da lontano la posizione \`e
+affidabile, l'imbardata no.
+
+\section{Odometria}
+\label{sec:ris-odometria}
+
+\paragraph{Che cosa e come.} Rotazioni sul posto confrontate con
+\topic{/platform/ground\_truth}.
+
+\paragraph{Risultati.}
+\begin{itemize}
+  \item \emph{Taratura del moltiplicatore della carreggiata} (sole ruote,
+        0{,}2~rad/s): rapporto tra rotazione stimata e vera 1{,}053 con
+        $k = 1{,}875$, 0{,}938 con 1{,}97, 0{,}963 con 1{,}92; scelto
+        $k = 1{,}90$ (\param{wheel\_separation\_multiplier}).
+  \item \emph{EKF} (ruote e giroscopio): dopo alcuni giri sul posto da
+        tastiera, imbardata a $0{,}06^\circ$ dalla verit\`a contro $21^\circ$
+        delle sole ruote; prova singola, giri non contati e velocità variabile.
+  \item La trasformazione \texttt{odom}~$\to$~\texttt{base\_link} è
+        pubblicata solo dall'EKF, a circa 50~Hz (conteggio su \topic{/tf}).
+  \item Dopo una rotazione sul posto comandata da Nav2 (\texttt{Spin}),
+        l'imbardata dell'EKF era $-0{,}188$~rad contro $-0{,}187$ della
+        verità; nella stessa prova AMCL sbagliava, quindi l'errore non viene
+        dall'odometria (capitolo~\ref{ch:limiti}).
+\end{itemize}
+Una valutazione sistematica (rotazioni a più velocità, percorso chiuso,
+confronto delle registrazioni con la verità) non è stata fatta.
+\paragraph{Esito.} Superata. Il giroscopio simulato non ha deriva: il
+risultato \`e migliore di quanto sarebbe su un robot reale.
+
+\section{Navigazione e passaggio bloccato}
+\label{sec:ris-navigazione}
+
+\paragraph{Mappa salvata.} Con i parametri iniziali di \texttt{slam\_toolbox}
+la mappa aveva pareti doppie e una stanza ruotata di circa $25^\circ$; con
+\param{minimum\_travel} 0{,}2, \texttt{HuberLoss}, nodo sincrono e odometria
+tarata, guidando a mano, si \`e ottenuta una mappa di $184 \times 96$ celle
+da 5~cm, con le due stanze complete e pareti singole, ma ruotata di circa
+$5^\circ$. La mappa attuale, costruita da \file{explore.launch.py} con il
+percorso fisso di \file{explore\_arena.py}, ha $181 \times 80$ celle; le
+pareti risultano ruotate di $-0{,}48^\circ$ e spostate di circa 6~cm in $y$
+rispetto al mondo (misurato).
+
+\paragraph{Localizzazione (mappa precedente).} La scansione si sovrapponeva
+alle pareti e le particelle di AMCL restavano raccolte attorno al robot; i
+goal nella stanza A venivano raggiunti.
+
+\paragraph{AMCL con la mappa attuale.} Dopo una rotazione sul posto di Nav2
+la stima di AMCL si scosta dalla verità; misure e ipotesi del problema aperto
+sono nel capitolo~\ref{ch:limiti}.
+
+\paragraph{Passaggio bloccato con la mappa salvata.} Con il muro nella porta e
+il goal $(6;\ 0)$, \file{blocked\_passage.py} annulla il goal al primo recupero
+di Nav2 e trova nella costmap globale un ostacolo che non \`e nella mappa
+statica: nella missione completa, con la base a circa 3~m dalla porta,
+l'ostacolo era in $(3{,}48;\ 0{,}38)$ nel frame \texttt{map} (mappa
+precedente).
+
+\paragraph{Navigazione senza mappa.} Nel mondo \texttt{office}, senza i muri,
+SLAM e Nav2 portano la base nella terza stanza in circa 14~s alla velocit\`a
+massima (1~m/s, 1~rad/s). Prima delle correzioni al controller e allo
+smoother (curvatura mantenuta, rallentamento in curva sotto 1{,}2~m di raggio,
+punto inseguito pi\`u vicino) una prova dava 444 avvisi \emph{detected
+collision ahead} e 9 \emph{Controller patience exceeded}; dopo, un solo avviso
+e nessun fallimento.
+
+\paragraph{Esito.} Superata senza mappa e, con la mappa precedente, con la
+mappa salvata; con la mappa attuale la localizzazione dopo le rotazioni sul
+posto è un problema aperto (capitolo~\ref{ch:limiti}).
+
+\section{Allineamento con il lidar}
+\label{sec:ris-allineamento}
+
+\paragraph{Che cosa e come.} Action \texttt{AlignBase} di
+\texttt{laser\_align\_node}, provata da sola nel mondo \file{wall.sdf}, nelle
+missioni e su scansioni sintetiche con la risoluzione del lidar.
+
+\paragraph{Risultati.}
+\begin{itemize}
+  \item Goal a 1{,}2~m e poi a 0{,}75~m raggiunti senza riavviare il nodo;
+        con il muro spostato, raggiunto nella nuova posizione; con il muro
+        fatto cadere, abort dopo 2~s (\param{lost\_timeout}).
+  \item Partendo a 2{,}8~m dal muro il nodo ha seguito il muro in tutte le
+        scansioni (16--86 punti nel segmento, normale coerente con
+        l'imbardata vera di 0{,}35~rad) ed \`e arrivato a circa 8~cm dal punto
+        geometrico. La stessa prova ha mostrato che con una tolleranza di 5~cm
+        la base continuava a correggere e perdeva il muro: oggi
+        \param{tolerance\_distance} \`e 0{,}15~m, con isteresi di 0{,}30~m.
+  \item Nella missione nell'arena l'allineamento dura circa 12~s.
+  \item Nel mondo \texttt{warehouse}, tre allineamenti: faccia a
+        0{,}769--0{,}770~m (goal 0{,}75~m, tolleranza 2~cm), errore di
+        posizione 2{,}9--4{,}6~cm, di orientamento 0{,}001--0{,}003~rad.
+  \item \emph{Muro visto di spigolo}: con la divisione dei segmenti negli
+        spigoli la normale della faccia ha un errore di 0{,}001--0{,}009~rad
+        tra $0^\circ$ e $70^\circ$ e fino a 4{,}5~m, contro 0{,}05--0{,}15~rad
+        senza. Con una base cinematica simulata, dal punto di partenza di una
+        missione fallita in precedenza, l'allineamento termina con
+        0{,}003~rad di errore.
+\end{itemize}
+\paragraph{Esito.} Superata. L'errore laterale (fino a 15~cm per progetto) \`e
+il pi\`u grande dei tre ed \`e assorbito dalla posa di osservazione.
+
+\section{Missione completa}
+\label{sec:ris-missione}
+
+\paragraph{Che cosa e come.} Un solo comando,
+\texttt{mission.launch.py}, con il coordinatore; esito e tempi dai messaggi di
+\file{mission\_coordinator.py}. L'unica prova ripetuta è la missione
+nell'arena con la mappa precedente e la fisica a 1~ms, completata in 3 prove
+su 3; le altre sono prove singole. La verifica dei criteri di successo su 10
+missioni ripetute era prevista e non è stata fatta
+(capitolo~\ref{ch:limiti}).
+
+\begin{center}\small
+\begin{tabular}{p{2.6cm}p{2.5cm}p{1.2cm}p{7.6cm}}
+\toprule
+Mondo & Configurazione & Tempo & Note \\
+\midrule
+\texttt{arena}, 1 muro & mappa salvata (precedente), ArUco & --- &
+prima prova: passaggio bloccato a circa 3~m dalla porta, allineamento 12~s,
+osservazione 2~s, muro rimosso, goal raggiunto \\
+\texttt{arena}, 1 muro & mappa salvata (precedente), ArUco, fisica 1~ms &
+34{,}5--35{,}7~s & 3 prove su 3; moti del braccio sotto 0{,}6~mm, trasporto
+al deposito 1{,}5--1{,}8~mm \\
+\texttt{arena}, 1 muro & SLAM, profondit\`a & 52{,}9~s &
+giro iniziale compreso; muro riconosciuto a 3{,}45~m \\
+\texttt{office}, 2 muri & SLAM, profondit\`a, fisica 2~ms & 82{,}8~s &
+nessun avviso di collisione n\'e recupero oltre al giro iniziale; presa
+al primo tentativo; errore finale del braccio sotto 0{,}71~mm \\
+\texttt{warehouse}, 3 muri & SLAM, profondit\`a, fisica 3~ms & 107{,}0~s &
+presa sempre al primo tentativo; depositi a destra, destra, sinistra;
+\texttt{wall\_2} riconosciuto dalla scansione a 5{,}2~m \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Nel mondo \texttt{warehouse}, accanto a \texttt{wall\_2} la sinistra aveva
+0{,}10~m liberi, sotto \param{deposit\_margin}, per una cassa: il coordinatore
+ha scelto la destra. Con le collisioni originali dei modelli Fuel la stessa
+missione era completata in 101{,}7~s; senza la divisione negli spigoli si
+fermava a \texttt{wall\_2}, perché l'imbardata sbagliata della telecamera
+portava il punto di avvicinamento sulla normale sbagliata, la base arrivava a
+circa $70^\circ$ dalla faccia e l'allineamento si interrompeva
+(\texttt{too close to the wall}).
+
+\paragraph{Esito.} Superata in tutti e tre i mondi: una missione per mondo,
+tre nell'arena con la mappa precedente.
+
+\section{Problemi incontrati e soluzioni}
+\label{sec:ris-problemi}
+
+I problemi che hanno lasciato un segno nel codice attuale, con la causa e la
+soluzione adottata. I problemi legati a parti oggi tolte (per esempio i
+limiti dei giunti o il ponte dei comandi sostituito da \texttt{twist\_mux})
+non sono riportati.
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{4.2cm}p{10.8cm}}
+\toprule
+\textbf{Problema} & \textbf{Causa e soluzione} \\
+\midrule
+\endhead
+Il braccio cade allo spawn &
+Con l'interfaccia \texttt{effort} i giunti sono senza coppia finch\'e i
+controller non sono attivi, e con gli \texttt{spawner} una risposta persa
+costava 30~s. Gazebo parte in pausa e \file{start\_simulation.py} avvia la
+simulazione solo a controller configurati. \\
+Errore di 30--50~mm a inizio moto &
+Il robot nasce a 0{,}3~m e cade mentre la traiettoria parte: attesa
+\param{start\_delay} di 2~s, durante la quale il nodo tiene la posa misurata. \\
+Posa iniziale singolare, goal irraggiungibili &
+Braccio steso: $\sigma_{min} = 0$. Posa di spawn con il gomito piegato e goal
+oltre \param{max\_reach} (0{,}80~m) rifiutati. \\
+Oscillazione lenta del polso con il muro &
+Il modello non conteneva il muro (inerzia del polso sottostimata di circa 70
+volte): carico aggiunto al modello KDL all'aggancio, letto dal
+\file{model.sdf} del muro dal launch. \\
+Goal rifiutati in sequenza &
+La simulazione pi\`u lenta del tempo reale faceva arrivare i goal a moto non
+finito: i goal vanno mandati a braccio fermo, come fa oggi il client
+dell'action. \\
+Marker non riconosciuto &
+La texture del corso non ha margine bianco: marker su una piastra bianca;
+osservazione a 0{,}40~m invece di 0{,}15~m. \\
+Il mondo non si carica &
+Mancava uno spazio dopo \texttt{-v 1} in \param{gz\_args} e
+\texttt{worlds} nell'installazione: Gazebo apriva il mondo di default. \\
+\texttt{map\_saver\_cli} non salva &
+Timeout di default troppo breve: \texttt{save\_map\_timeout:=10.0}, oggi
+anche in \file{explore.launch.py}. \\
+Mappa ruotata, pareti doppie &
+Lidar di $180^\circ$, slittamento delle ruote nelle rotazioni sul posto, SLAM
+riavviato senza riavviare la simulazione. Moltiplicatore tarato, EKF con il
+giroscopio, \param{minimum\_travel} 0{,}2, \texttt{HuberLoss}, rotazioni
+lente; da ultimo la mappa costruita da \file{explore.launch.py} su un
+percorso fisso, partendo dall'origine del mondo. \\
+Ostacolo finto nella costmap &
+Mappa ruotata di circa $5^\circ$ e AMCL con imbardata iniziale 0: pareti
+segnate fuori posto. Compensato prima con \texttt{yaw: 0.087}, risolto con la
+nuova mappa allineata. \\
+Allineamento a scatti, base che perde il muro &
+Avanzamento scalato con $\cos\alpha$; tolleranza 15~cm con isteresi 30~cm;
+seme del segmento sul muro della scansione precedente; goal tenuto nel
+frame \texttt{odom}. \\
+La base urta il muro &
+Gli spigoli della base (raggio circoscritto 0{,}60~m) entravano nel muro
+ruotando: goal di \texttt{AlignBase} sotto 0{,}75~m rifiutati, abort sotto
+0{,}60~m. \\
+Nav2 riceve i parametri del braccio &
+I due launch inclusi dichiarano entrambi \param{params\_file}: inclusione in
+un \texttt{GroupAction} con ambito. \\
+Curve larghe a velocit\`a massima &
+Lo smoother limitava $\omega$ senza ridurre $v$: \texttt{scale\_velocities},
+rallentamento in curva, punto inseguito a 0{,}6--0{,}9~m. \\
+Muro visto di spigolo &
+La retta stimata sull'intera L dava la normale sbagliata: divisione del
+segmento negli spigoli (\param{corner\_distance}). \\
+Simulazione lenta &
+Fisica a 3~ms, telecamera a $320 \times 240$ e 10~Hz, una scatola di
+collisione per modello d'arredo: il mondo \texttt{warehouse} aveva 349 forme
+e andava a 0{,}3--0{,}46 volte il tempo reale. \\
+\bottomrule
+\end{longtable}

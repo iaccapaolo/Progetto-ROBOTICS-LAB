@@ -1,0 +1,262 @@
+\chapter{Avvio della simulazione}
+\label{ch:avvio}
+
+\section{Albero dei launch}
+\label{sec:launch}
+
+L'avvio è diviso tra i pacchetti come nei pacchetti del corso: il robot in
+Gazebo (\file{gazebo.launch.py}, al posto di \file{iiwa.launch.py}), il
+controllo del braccio e la visione (\file{husky\_ur\_kdl.launch.py}, al posto
+di \file{iiwa\_kdl.launch.py}), la navigazione (\file{husky\_slam.launch.py} e
+\file{husky\_navigation.launch.py}, da \texttt{ros2\_fra2mo}). Due launch di
+livello più alto li compongono: \file{mission.launch.py} per la missione
+completa ed \file{explore.launch.py} per costruire la mappa salvata
+(figura~\ref{fig:launch}).
+
+\begin{figure}[htb]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  lf/.style={draw, rounded corners, fill=blue!6, font=\scriptsize, align=center,
+             inner sep=3pt, minimum height=0.7cm},
+  nd/.style={draw, font=\scriptsize, align=center, inner sep=2pt},
+  arr/.style={-{Latex[length=1.6mm]}},
+  dly/.style={-{Latex[length=1.6mm]}, dashed},
+  lbl/.style={font=\scriptsize, fill=white, inner sep=1pt}]
+  % top level
+  \node[lf, fill=yellow!20] (mis) at (3.0,0) {\file{mission.launch.py}};
+  \node[lf, fill=yellow!20] (exp) at (13.0,0) {\file{explore.launch.py}};
+  \node[nd] (mnodes) at (3.0,1.3) {\texttt{laser\_align\_node},\\ \file{mission\_coordinator.py}};
+  \node[nd] (enodes) at (13.0,1.3) {\file{explore\_arena.py},\\ \texttt{map\_saver\_cli}};
+  % included launch files and nodes
+  \node[lf] (nav) at (1.1,-1.6) {\file{husky\_navigation.launch.py}};
+  \node[lf] (kdl) at (5.5,-1.6) {\file{husky\_ur\_kdl.launch.py}};
+  \node[nd, anchor=west] (cnodes) at (7.9,-1.6) {\texttt{ros2\_kdl\_node}, \texttt{aruco\_single},\\
+    \texttt{wall\_detector\_node}, \texttt{aruco\_grasp\_node}};
+  \node[lf] (n2a) at (-0.2,-3.2) {\file{bringup\_launch.py}\\ (mappa, AMCL)};
+  \node[lf] (n2b) at (2.8,-3.2) {\file{navigation\_launch.py}\\ + \file{husky\_slam}};
+  \node[lf] (gz)  at (5.9,-3.2) {\file{gazebo.launch.py}};
+  \node[nd] (knodes) at (5.9,-4.9) {\texttt{robot\_state\_publisher}, Gazebo, \texttt{create},
+    bridge,\\ \file{magnet\_gripper.py}, EKF, \texttt{twist\_mux},
+    \file{start\_simulation.py}};
+  \node[lf] (slam) at (12.8,-4.9) {\file{husky\_slam.launch.py}};
+  % edges
+  \draw[arr] (mis) -- (kdl);
+  \draw[arr] (exp) -- (kdl.north);
+  \draw[dly] (mis) -- node[lbl] {dopo \param{nav\_delay}} (nav);
+  \draw[dly] (mis) -- (mnodes);
+  \draw[dly] (exp) -- node[lbl] {dopo \param{slam\_delay}} (slam);
+  \draw[dly] (exp) -- (enodes);
+  \draw[arr] (kdl) -- (gz);
+  \draw[arr] (kdl) -- (cnodes.west);
+  \draw[arr] (gz) -- (knodes);
+  \draw[arr] (nav) -- node[lbl, left] {\param{use\_slam}=false} (n2a);
+  \draw[arr] (nav) -- node[lbl, right] {true} (n2b);
+\end{tikzpicture}
+\caption{Launch inclusi (frecce piene) e avviati dopo un ritardo (tratteggio).
+I nodi di ogni launch sono nei riquadri senza arrotondamento.}
+\label{fig:launch}
+\end{figure}
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l>{\raggedright\arraybackslash}p{4.3cm}X@{}}
+\toprule
+\textbf{Launch} & \textbf{Argomenti (default)} & \textbf{Cosa avvia} \\
+\midrule
+\file{gazebo.launch.py} & \param{world} (\texttt{arena}), \param{gz\_args} &
+  robot in Gazebo in pausa, bridge, pinza, EKF, \texttt{twist\_mux},
+  \file{start\_simulation.py} \\
+\file{husky\_ur\_kdl.launch.py} & \param{s\_type} (\texttt{trapezoidal}),
+  \param{wall\_detection} (\texttt{aruco}), \param{params\_file}
+  (\file{kdl\_param.yaml}) &
+  include \file{gazebo.launch.py}; nodo del braccio, \texttt{aruco\_ros},
+  \texttt{wall\_detector\_node}, \texttt{aruco\_grasp\_node} \\
+\file{husky\_slam.launch.py} & \param{world}, \param{remove\_wall}
+  (\texttt{true}), \param{rviz} &
+  rimozione dei muri rimovibili, \texttt{slam\_toolbox}, RViz \\
+\file{husky\_navigation.launch.py} & \param{use\_slam} (\texttt{false}),
+  \param{map}, \param{params\_file}, \param{world}, \param{remove\_wall},
+  \param{rviz} &
+  Nav2 con mappa salvata e AMCL, oppure SLAM e Nav2 senza mappa statica; RViz \\
+\file{mission.launch.py} & \param{world}, \param{use\_slam},
+  \param{mission} (\texttt{true}), \param{nav\_delay} (15~s),
+  \param{goal\_x/y/yaw} (6, 0, 0), \param{wall\_detection} &
+  simulazione e braccio; dopo \param{nav\_delay} navigazione,
+  \texttt{laser\_align\_node} e coordinatore \\
+\file{explore.launch.py} & \param{map}, \param{slam\_delay} (15~s),
+  \param{rviz} &
+  simulazione dell'arena; dopo \param{slam\_delay} SLAM ed esploratore;
+  salvataggio della mappa e chiusura \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\paragraph{\file{husky\_ur\_kdl.launch.py}.} Include \file{gazebo.launch.py}
+e avvia i nodi del braccio. Il nodo \texttt{ros2\_kdl\_node} riceve il file
+dei parametri, poi un dizionario con \param{s\_type} e \param{use\_sim\_time}
+e infine i dati del carico letti dal modello del muro
+(\fn{payload\_from\_sdf}, sezione~\ref{sec:carico}): un dizionario che segue
+il file nella lista dei parametri prevale su di esso.
+\texttt{aruco\_single} (\texttt{aruco\_ros}) cerca il marker 201 di 8~cm
+nell'immagine al polso e ne pubblica la posa in \texttt{arm\_base\_link}.
+\texttt{wall\_detector\_node} gira sempre, perché segnala anche i muri visti
+da lontano; l'argomento \param{wall\_detection} sceglie solo quale delle due
+pose arriva ad \texttt{aruco\_grasp\_node} (remap di \topic{wall\_pose} su
+\topic{/aruco\_single/pose} o \topic{/wall\_detector/pose}). L'argomento
+\param{world} non è dichiarato qui: un launch incluso vede le configurazioni
+di quello che lo include, quindi arriva a \file{gazebo.launch.py}.
+
+\paragraph{\file{mission.launch.py}.} Include la simulazione in un
+\texttt{GroupAction} con ambito, così gli argomenti di
+\file{husky\_ur\_kdl.launch.py} (per esempio \param{params\_file}) non arrivano
+al launch della navigazione, che ne dichiara uno con lo stesso nome. Dopo
+\param{nav\_delay} avvia la navigazione, \texttt{laser\_align\_node} (comandi
+remappati su \topic{/platform/cmd\_vel\_align}) e il coordinatore. Il
+coordinatore riconosce il passaggio bloccato dalla mappa salvata
+(\param{obstacle\_check} = \texttt{map}) o, con \param{use\_slam}, dal muro visto
+dalla telecamera (\texttt{camera}). L'argomento si chiama \param{use\_slam} e
+non \param{slam} perché \file{bringup\_launch.py} di Nav2 dichiara già un
+argomento \param{slam}, valutato come booleano Python, e le configurazioni
+arrivano ai launch inclusi.
+
+\paragraph{\file{husky\_navigation.launch.py}.} Con la mappa salvata include
+\file{bringup\_launch.py} di \texttt{nav2\_bringup} (map server, AMCL e server
+di Nav2). Senza mappa include \file{husky\_slam.launch.py} in un gruppo con ambito
+(con RViz spento, per non duplicarlo) e \file{navigation\_launch.py},
+con i parametri riscritti da \texttt{RewrittenYaml}: strati statici delle
+costmap spenti e strato degli ostacoli della costmap globale esteso a 9{,}5~m
+(marcatura) e 10~m (pulizia). Come in Basiri et al.~\cite{basiri2021} le
+costmap contengono solo ciò che il lidar vede; la mappa di
+\texttt{slam\_toolbox} come strato statico terrebbe il muro nel passaggio dopo
+la rimozione, perché la mappa cresce solo mentre la base si muove e il muro
+viene tolto con la base ferma.
+
+\paragraph{\file{explore.launch.py}.} Costruisce la mappa salvata dell'arena
+senza intervento manuale: simulazione, SLAM, percorso fisso della base,
+salvataggio della mappa e chiusura (sezione~\ref{sec:nav-mappa}).
+
+\section{Il robot in Gazebo: \file{gazebo.launch.py}}
+\label{sec:gazebo-launch}
+
+Le azioni dipendono dal mondo, perché la pinza ha un giunto per ogni muro:
+sono create in una \texttt{OpaqueFunction}, quando il nome del mondo è noto.
+La funzione \fn{walls\_of} legge il file del mondo e restituisce i nomi degli
+\texttt{include} che cominciano con \texttt{wall\_}. Poi:
+\begin{enumerate}
+  \item \textbf{percorso delle risorse}: le mesh di Clearpath e UR usano URI
+        \texttt{package://} e Gazebo le trova solo se la cartella
+        \file{share/} di ogni pacchetto è in
+        \texttt{IGN\_GAZEBO\_RESOURCE\_PATH}; il launch la costruisce da
+        \texttt{AMENT\_PREFIX\_PATH}, come \texttt{clearpath\_gz}, e aggiunge
+        \file{models/} del pacchetto per i muri e gli arredi;
+  \item \textbf{\texttt{robot\_state\_publisher}}: pubblica
+        \topic{/robot\_description} (uscita di \texttt{xacro} con l'argomento
+        \param{walls}, passata come stringa con
+        \texttt{ParameterValue(\dots, value\_type=str)} perché non venga
+        interpretata come YAML) e le trasformazioni dei giunti, leggendo
+        \topic{/platform/joint\_states};
+  \item \textbf{Gazebo}, con \param{gz\_args} = \texttt{-v 1
+        worlds/<world>.sdf}: senza l'opzione \texttt{-r}, quindi in pausa;
+  \item \textbf{spawn} del robot da \topic{/robot\_description} con il nome
+        \texttt{husky\_ur}, nell'origine a 0{,}3~m dal suolo;
+  \item \textbf{bridge}, \file{magnet\_gripper.py}, \textbf{EKF} e
+        \textbf{\texttt{twist\_mux}} (sezioni seguenti);
+  \item a spawn terminato (\texttt{OnProcessExit}):
+        \file{start\_simulation.py}, che porta il robot in uno stato pronto e
+        poi avvia la simulazione.
+\end{enumerate}
+
+\section{Avvio in pausa: \file{start\_simulation.py}}
+\label{sec:start-sim}
+
+\paragraph{Perché in pausa.} Con l'interfaccia di comando \texttt{effort},
+\texttt{ign\_ros2\_control} mette i giunti del braccio in modalità coppia
+appena il robot compare, con coppia nulla. Tra lo spawn e l'attivazione dei
+controller passano alcuni secondi, e se la simulazione girasse il braccio
+crollerebbe per gravità. Gazebo parte quindi in pausa: il tempo simulato non
+avanza e il robot resta nella configurazione di spawn. Inoltre i giunti
+staccabili agganciano i muri appena il robot compare, e il robot, creato a
+0{,}3~m dal suolo, li trascinerebbe nella caduta.
+
+\paragraph{Sequenza.} Il nodo usa direttamente i servizi del
+\texttt{controller\_manager}, e ogni fase si ripete finché riesce, entro
+\param{timeout} = 60~s di tempo reale:
+\begin{enumerate}
+  \item \textbf{configurazione}: per il primo controller non ancora pronto
+        chiede \texttt{load\_controller} o \texttt{configure\_controller}, poi
+        rilegge lo stato di tutti con \texttt{list\_controllers}. Una risposta
+        persa mentre i nodi si stanno ancora scoprendo non ha effetto: alla
+        lettura successiva la richiesta viene ripetuta;
+  \item \textbf{sgancio dei muri}: pubblica \topic{/arm/gripper/<muro>/detach}
+        per ogni muro che non ha ancora pubblicato \texttt{detached} sul
+        proprio topic di stato;
+  \item \textbf{attivazione}: invia \texttt{switch\_controller} con
+        \texttt{STRICT} per i tre controller, senza attendere la risposta,
+        che arriva solo dopo il primo passo della simulazione: il plugin
+        chiama il \texttt{controller\_manager} solo quando il tempo simulato
+        avanza;
+  \item \textbf{avvio}: toglie la pausa con il servizio di controllo del
+        mondo, come il tasto play della GUI:
+\begin{lstlisting}[language=bash]
+ign service -s /world/<world>/control --reqtype ignition.msgs.WorldControl \
+  --reptype ignition.msgs.Boolean --timeout 3000 --req 'pause: false'
+\end{lstlisting}
+  \item \textbf{verifica}: attende che i tre controller risultino attivi.
+\end{enumerate}
+Al primo passo i controller si attivano, il \texttt{joint\_state\_broadcaster}
+pubblica e \texttt{ros2\_kdl\_node}, che nel frattempo ha costruito il modello
+KDL, risponde con le coppie che tengono la configurazione misurata.
+
+\paragraph{Perché non gli spawner.} Fino alla fase 6.3 i controller erano
+caricati dagli \texttt{spawner} e la pausa era tolta dopo 5~s fissi. Se la
+prima richiesta di uno spawner restava senza risposta, lo spawner riprovava
+solo dopo il suo timeout di 30~s; la simulazione era intanto partita e il
+braccio, senza coppie, cadeva: 1 avvio su 8 nelle prove, nessuno su 8 con
+\file{start\_simulation.py} (misurato). Ora nulla dipende da un tempo fisso.
+Il servizio di controllo contiene il nome del mondo, che deve quindi
+coincidere con il nome del file.
+
+\section{Bridge}
+\label{sec:bridge}
+
+\texttt{ros\_gz\_bridge} (\texttt{parameter\_bridge}) è avviato in tre
+istanze. Il simbolo \texttt{[} indica il verso Gazebo~$\to$~ROS, \texttt{]} il
+verso ROS~$\to$~Gazebo.
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{5.6cm}lX@{}}
+\toprule
+\textbf{Topic} & \textbf{Verso} & \textbf{Tipo ROS} \\
+\midrule
+\topic{/clock} & \texttt{[} & \texttt{rosgraph\_msgs/Clock}: tempo simulato
+  per tutti i nodi con \param{use\_sim\_time} \\
+\topic{/platform/scan} & \texttt{[} & \texttt{sensor\_msgs/LaserScan} \\
+\topic{/platform/imu} & \texttt{[} & \texttt{sensor\_msgs/Imu} \\
+\topic{/platform/ground\_truth} & \texttt{[} & \texttt{nav\_msgs/Odometry} \\
+\topic{/arm/camera/image}, \topic{/arm/camera/depth\_image} & \texttt{[} &
+  \texttt{sensor\_msgs/Image} \\
+\topic{/arm/camera/camera\_info} & \texttt{[} & \texttt{sensor\_msgs/CameraInfo} \\
+\topic{/arm/gripper/<muro>/attach}, \topic{/arm/gripper/<muro>/detach} & \texttt{]} &
+  \texttt{std\_msgs/Empty} \\
+\topic{/arm/gripper/<muro>/state} & \texttt{[} & \texttt{std\_msgs/String} \\
+\topic{/model/<muro>/pose} & \texttt{[} & \texttt{geometry\_msgs/Pose} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Gli stati dei giunti e i comandi dei controller non passano dal bridge: li
+gestisce \texttt{ign\_ros2\_control}, che esegue il \texttt{controller\_manager}
+dentro il processo di Gazebo.
+
+\section{Stima dell'odometria: EKF}
+\label{sec:ekf}
+
+\file{gazebo.launch.py} avvia anche \texttt{ekf\_node} di
+\texttt{robot\_localization}, che pubblica \texttt{odom}~$\to$~\texttt{base\_link}
+al posto del controller delle ruote (capitolo~\ref{ch:odometria-base}).
+
+\section{Comandi della base: \texttt{twist\_mux}}
+\label{sec:twistmux}
+
+\file{gazebo.launch.py} avvia infine \texttt{twist\_mux}, che sceglie tra Nav2,
+allineamento e tastiera il comando inoltrato alle ruote
+(sezione~\ref{sec:nav-twistmux}).

@@ -1,0 +1,257 @@
+\chapter{Limiti e sviluppi}
+\label{ch:limiti}
+
+Il capitolo separa ci\`o che oggi non funziona o funziona solo sotto ipotesi
+precise (limiti, verificati sul codice attuale) da ci\`o che si potrebbe
+aggiungere (sviluppi). Per ogni limite \`e indicato dove si trova nel codice.
+
+\section{Limiti attuali}
+
+\subsection{Localizzazione con la mappa salvata}
+
+\paragraph{Errore di AMCL dopo le rotazioni sul posto (problema aperto).}
+Con la mappa salvata attuale, dopo uno \texttt{Spin} di Nav2 l'imbardata di
+AMCL differisce dalla verità di Gazebo di 0{,}18--0{,}32~rad e la posizione di
+0{,}13--0{,}37~m, mentre l'imbardata dell'EKF è esatta ($-0{,}188$ contro
+$-0{,}187$~rad, misurato). La scansione posta nella posa vera combacia con la
+mappa (95\% dei punti entro 10~cm da una parete), posta nella posa di AMCL no
+(39\%): la mappa è corretta e l'errore è nella stima di AMCL. Le ipotesi,
+ancora da verificare una per una, sono:
+\begin{itemize}
+  \item \emph{tempi della scansione rispetto all'odometria durante la
+        rotazione}: una scansione associata a una posa di \texttt{odom} di un
+        istante diverso viene proiettata ruotata e, durante una rotazione
+        veloce, sposta le particelle nella direzione sbagliata;
+  \item \emph{soglie di aggiornamento}: con \param{update\_min\_a} 0{,}3~rad e
+        \param{update\_min\_d} 0{,}2~m, una volta ferma la base AMCL non fa
+        altri aggiornamenti e l'errore accumulato nella rotazione resta;
+  \item \emph{taratura del modello}: \param{sigma\_hit} 0{,}9 (una
+        verosimiglianza poco sensibile a scarti di qualche decimetro) e 50--500
+        particelle (\file{config/navigation.yaml}).
+\end{itemize}
+Finché il problema è aperto, la missione con la mappa salvata può segnare
+ostacoli fuori posto dopo una manovra di recupero
+(sezione~\ref{sec:nav-amcl-problema}); la missione con SLAM
+(\param{use\_slam}:=\texttt{true}) non ne è toccata.
+
+\paragraph{Mappa e posa iniziale legate all'arena.} In
+\file{husky\_navigation.launch.py} la mappa di default \`e sempre
+\file{maps/arena.yaml}, e la posa iniziale di AMCL in \file{navigation.yaml}
+\`e fissa a $(0, 0, 0)$: nessuna delle due dipende dall'argomento
+\param{world}. Con \texttt{use\_slam:=false} solo l'arena \`e un caso
+coerente; per gli altri mondi serve \texttt{use\_slam:=true}, oppure una mappa
+propria passata con l'argomento \param{map} del launch della navigazione.
+\file{mission.launch.py} non dichiara \param{map}; dato sulla riga di comando
+dovrebbe comunque arrivare al launch della navigazione, che non \`e incluso in
+un gruppo con ambito (non provato). La posa iniziale presuppone anche
+che il robot nasca nell'origine del mondo, come fa \file{gazebo.launch.py}.
+
+\subsection{Braccio}
+
+\paragraph{Durata fissa dei moti.} Ogni moto dura \param{traj\_duration}
+(1~s in \file{kdl\_param.yaml}) qualunque sia la distanza o la rotazione: un
+moto corto \`e lento, uno lungo richiede velocit\`a alte (il commento del file
+segnala che con una rampa di 0{,}25~s il ritorno dal deposito chiederebbe
+3{,}2~rad/s, oltre il limite del UR5e). Il controllo \`e solo in
+\fn{check\_goal}, sulla distanza dalla base del braccio
+(\param{max\_reach}), non sulle velocit\`a dei giunti.
+
+\paragraph{Fine del moto.} Il risultato di \texttt{MoveArm} \`e
+\texttt{SUCCEEDED} quando il riferimento arriva alla fine
+($t \ge$ \param{traj\_duration}, \fn{end\_motion} in
+\file{ros2\_kdl\_node.cpp}), non quando il braccio si \`e fermato: l'errore
+restituito (\texttt{final\_error}) \`e quello dell'ultimo passo del moto. Nelle
+prove gli errori finali erano sotto il millimetro, quindi la differenza non ha
+avuto effetti, ma un moto che finisse lontano dal goal non verrebbe segnalato
+come fallito. Il nodo di presa ricontrolla comunque la posa della pinza con TF
+prima di \texttt{attach} (\param{xy\_tol}, \param{z\_tol}, \param{yaw\_tol}).
+
+\paragraph{Moti solo a base ferma.} Il modello KDL non contiene il moto della
+base: con la base che accelera l'errore arriva al centimetro
+(sezione~\ref{sec:ris-braccio}). Il coordinatore muove il braccio solo a base
+ferma.
+
+\paragraph{Carico noto.} Il carico aggiunto al modello all'aggancio viene dal
+\file{model.sdf} del muro (\fn{payload\_from\_sdf} in
+\file{husky\_ur\_kdl.launch.py}), con baricentro sotto il centro della piastra
+e inerzia diagonale: vale solo per quel modello di muro, preso al centro.
+
+\paragraph{Gravit\`a fissa.} \texttt{KDLRobot} usa $g = (0, 0, -9{,}81)$ nel
+frame \texttt{arm\_base\_link}: il sistema suppone la base in piano.
+
+\subsection{Presa e deposito}
+
+\paragraph{Punto di deposito duplicato.} Il punto di deposito a sinistra
+$(-0{,}10;\ 0{,}65)$ con imbardata 1{,}5708 \`e scritto due volte:
+\param{place\_position}/\param{place\_yaw} di \texttt{aruco\_grasp\_node} in
+\file{husky\_ur\_control/config/kdl\_param.yaml} e
+\param{deposit\_position}/\param{deposit\_yaw} del coordinatore in
+\file{husky\_ur\_navigation/config/mission.yaml}. Il coordinatore usa il suo
+per scegliere il lato, il nodo di presa il suo per muovere il braccio: se i due
+file divergono, il lato viene scelto per un punto diverso da quello dove il
+muro viene posato. In pi\`u il default nel codice di
+\file{aruco\_grasp\_node.cpp} \`e ancora $(0{,}35;\ 0{,}55)$, il punto delle
+prime prove: conta solo se il nodo viene avviato senza \file{kdl\_param.yaml}.
+
+\paragraph{Contatto non misurato.} Prima di \texttt{attach} il nodo controlla
+la posa della pinza, non il contatto; dopo il sollevamento il coordinatore
+controlla con il lidar che il muro non sia pi\`u a terra. La pinza magnetica
+\`e un \texttt{DetachableJoint}: aggancia il muro il cui centro \`e entro
+\param{max\_distance} (3~cm) dal punto di presa, visto dall'alto, senza
+forze.
+
+\paragraph{Muri dritti su pavimento piano.} Dalla posa del muro si usa solo
+l'imbardata e l'avvicinamento \`e verticale; la sequenza vale per un muro in
+piedi, di misure note: $0{,}40 \times 0{,}10$~m, alto 0{,}35~m, con la
+sommità della piastra a 0{,}355~m da terra. Dall'alto il rilevatore senza
+marker pubblica un muro alla volta.
+
+\subsection{Visione}
+
+\paragraph{Una sola telecamera, al polso.} La telecamera \`e anche il sensore
+che conferma il muro durante la navigazione senza mappa. Ne seguono:
+\begin{itemize}
+  \item \emph{campo visivo}: vede solo davanti al braccio nella posa di
+        trasporto; un muro di fianco alla base viene visto solo dopo il giro
+        iniziale o quando la base lo ha davanti;
+  \item \emph{imbardata da lontano non affidabile}: con il muro visto in
+        parte l'asse principale dell'ingombro pu\`o essere sbagliato
+        (1{,}03~rad invece di $-0{,}26$ per \texttt{wall\_2}); la normale viene
+        presa dalla scansione, se il muro \`e nel campo del lidar;
+  \item \emph{riconoscimento dal colore}: un muro \`e tale se \`e rosso e ha le
+        misure attese; un oggetto rosso con le stesse misure verrebbe preso per
+        un muro, un muro di altro colore ignorato;
+  \item \emph{nessun filtro nel tempo} e profondit\`a simulata senza rumore:
+        su un sensore reale servirebbero filtraggio e soglie diverse;
+  \item ogni muro rosso riconosciuto entro \param{wall\_range} (8~m) ferma la
+        navigazione, anche se non chiude il passaggio.
+\end{itemize}
+
+\paragraph{Tempi delle trasformazioni.} \texttt{laser\_align\_node} e
+\texttt{wall\_detector\_node} chiedono a TF l'ultima trasformazione
+disponibile (\texttt{tf2::TimePointZero}, nelle funzioni \fn{lookup\_pose})
+invece di quella all'istante della misura. In \texttt{laser\_align\_node}
+la posa della base in \texttt{odom} viene combinata con una scansione che
+pu\`o essere di fino a un periodo (0{,}1~s) prima: alla velocit\`a massima di
+rotazione dell'allineamento (0{,}3~rad/s) l'errore \`e dell'ordine di
+0{,}03~rad sul goal calcolato in quel ciclo, poi corretto dalle scansioni
+successive a base quasi ferma. Nel rilevatore la posa della telecamera viene
+presa a braccio fermo, dove la differenza \`e trascurabile.
+
+\subsection{Navigazione}
+
+\begin{itemize}
+  \item \emph{Lidar di $180^\circ$} a 0{,}22~m da terra: non vede dietro la
+        base n\'e gli ostacoli pi\`u bassi o pi\`u alti del piano di scansione.
+  \item \emph{Ingombro con il braccio}: nella posa di trasporto il punto di
+        presa sporge 15~cm oltre l'impronta di Nav2, a pi\`u di 0{,}7~m da
+        terra. Nei mondi con pareti di 0{,}5~m \`e sopra gli ostacoli; nel
+        mondo \texttt{warehouse}, con scaffali alti, non \`e protetto dalle
+        costmap. Un'impronta con un ``naso'' davanti \`e stata provata e tolta:
+        ruotando sul posto spazzava un cerchio che toccava i muri appena posati.
+  \item \emph{Allineamento}: la distanza lungo la normale \`e corretta entro
+        2~cm, l'errore laterale resta fino a 15~cm.
+  \item \emph{Un ostacolo alla volta}: con la mappa salvata è previsto un
+        solo ostacolo nuovo alla volta, e la missione si ferma al primo errore
+        non previsto dai ripieghi, senza strategie alternative.
+  \item \emph{Mappa con SLAM ottimista}: il pianificatore attraversa le zone
+        sconosciute e scopre tardi che sono chiuse.
+\end{itemize}
+
+\subsection{Ipotesi valide solo in simulazione}
+
+\begin{itemize}
+  \item Pinza magnetica simulata con un \texttt{DetachableJoint} per muro;
+        \file{magnet\_gripper.py} usa la posa vera dei muri da Gazebo per
+        scegliere quale agganciare (solo per la pinza, non per trovarli).
+  \item Giroscopio senza deriva (bias), che su un sensore vero farebbe crescere
+        l'errore d'imbardata nel tempo; covarianze dell'IMU al minimo del
+        filtro; stima 2D; lo slittamento in avanti delle ruote, piccolo in
+        simulazione, non è corretto da nessun sensore.
+  \item Telecamera e profondit\`a senza distorsione n\'e rumore
+        (\texttt{image\_is\_rectified}).
+  \item Posa iniziale nota: il robot nasce nell'origine del mondo, che
+        coincide con l'origine della mappa salvata e di quella di SLAM.
+  \item Pavimento piano, muri di colore e misure noti, un solo modello di
+        muro.
+  \item Misure ripetute quasi assenti: ogni risultato del
+        capitolo~\ref{ch:risultati} viene da una o poche prove; l'unica
+        missione ripetuta (3 prove su 3) è quella nell'arena con la mappa
+        precedente e la fisica a 1~ms.
+\end{itemize}
+
+\section{Sviluppi}
+
+Rispetto agli sviluppi previsti in passato, alcuni sono stati fatti: la
+verifica della presa dopo il sollevamento, la divisione dei segmenti negli
+spigoli, la costruzione automatica della mappa salvata
+(\file{explore.launch.py}, con un percorso fisso e non con l'esplorazione
+autonoma di \texttt{explore\_lite}), \texttt{twist\_mux} per i comandi della
+base. Restano aperti quelli che seguono, in ordine di utilit\`a.
+
+\paragraph{Chiudere il problema di AMCL.} Registrare con \texttt{ros2 bag}
+scansioni, \texttt{odom}, posa di AMCL e verit\`a durante uno Spin, e
+provare separatamente le tre ipotesi: soglie di aggiornamento pi\`u basse o
+aggiornamento forzato a fine rotazione, ritardo tra scansione e odometria,
+taratura del modello del laser.
+
+\paragraph{Misura dei criteri di successo.} Il coordinatore dovrebbe scrivere
+una riga di risultati per missione (esito, tempi, errori dell'allineamento,
+tentativi di presa), anche dopo un fallimento, e chiudere il launch a fine
+missione; uno script lancerebbe $N$ missioni senza grafica e ne farebbe la
+statistica. Oggi il coordinatore stampa l'esito e termina, ma la simulazione
+resta accesa.
+
+\paragraph{Un solo punto di deposito.} Leggere il punto di deposito da un
+unico file, per esempio passando a \texttt{aruco\_grasp\_node} i valori di
+\file{mission.yaml} dal launch della missione, o facendo pubblicare al nodo di
+presa il punto che user\`a; allineare il default nel codice.
+
+\paragraph{Moti del braccio.} Durata calcolata dalla lunghezza e dalla
+rotazione del moto, $T = \max(L/v_{max},\ \theta/\omega_{max}) + t_a$; fase di
+assestamento a fine moto, con il risultato di \texttt{MoveArm} inviato quando
+l'errore misurato \`e sotto una soglia, e \texttt{success} falso altrimenti.
+
+\paragraph{Tempi di TF.} Chiedere le trasformazioni all'istante della misura
+(\texttt{msg.header.stamp}, con un breve timeout) in
+\texttt{laser\_align\_node} e \texttt{wall\_detector\_node}.
+
+\paragraph{Mappa per mondo.} Argomento \param{map} e posa iniziale di AMCL
+scelti in base a \param{world} in \file{mission.launch.py}, con una mappa
+salvata per ogni mondo.
+
+\paragraph{Contatto della pinza.} Un sensore di contatto di Gazebo sulla
+piastra, oppure la coppia esterna stimata
+$\hat\tau_{ext} = \tau - \hat M\ddot q - \hat C\dot q - \hat g$, che cresce
+quando la pinza preme sul muro.
+
+\paragraph{Ostacoli alti in 3D.} La telecamera di profondit\`a, che nella posa
+di trasporto guarda gi\`a avanti, potrebbe alimentare uno strato
+\texttt{voxel\_layer} dele costmap, risolvendo il problema dell'ingombro del
+braccio.
+
+\paragraph{Muri fuori dal percorso.} Un criterio geometrico: un muro \`e un
+blocco solo se i varchi ai lati della sua faccia sono pi\`u stretti della base.
+Un controllo sul percorso di Nav2 (\topic{/plan}) \`e stato provato e tolto,
+perch\'e un muro che chiude una porta non \`e mai sul percorso.
+
+\paragraph{Stima della posa del muro.} Filtro su pi\`u rilevamenti a braccio
+fermo; imbardata da lontano calcolata solo sulle facce verticali visibili, per
+non dipendere dal lidar.
+
+\paragraph{Allineamento pi\`u preciso.} Controllo dell'uniciclo verso una posa
+(con manovre avanti e indietro) per ridurre anche l'errore laterale, e filtro
+nel tempo sulla retta del muro.
+
+\paragraph{Muri inclinati, in movimento o sconosciuti.} Goal con la rotazione
+completa del marker e avvicinamento lungo la sua normale; inseguimento del
+bersaglio durante la discesa (\emph{position-based visual servoing});
+identificazione di massa e baricentro dalle coppie a braccio fermo dopo
+l'aggancio, per carichi non descritti nel mondo.
+
+\paragraph{Terreno non piano e sensori.} EKF in 3D con rollio e beccheggio
+dall'IMU, gravit\`a nel frame del braccio $g_b = R_b^T (0, 0, -9{,}81)^T$
+nella compensazione di \fn{idCntr}; lidar di $270$--$360^\circ$, che vedrebbe
+il muro anche di fianco durante l'allineamento; per l'aperto, doppio EKF con
+\texttt{navsat\_transform\_node} al posto di AMCL, come in Basiri et
+al.~\cite{basiri2021}.
