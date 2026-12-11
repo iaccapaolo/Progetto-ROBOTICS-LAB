@@ -400,7 +400,7 @@ librerie standard di ROS~2.
 \texttt{laser\_align\_node} & pose come \texttt{tf2::Transform}: punti dal frame del lidar, goal come posa in \texttt{odom}, cambi di frame come prodotti; imbardata con \fn{tf2::getYaw}; \fn{lookup\_pose} & EKF di \texttt{robot\_localization} (cambia solo chi pubblica \texttt{odom}) \\
 \texttt{aruco\_grasp\_node} & bersaglio come frame KDL; \fn{grasp\_rotation} e \fn{backed\_off}; errori di orientamento come angolo di $R_a^T R_b$; conversioni con \texttt{tf2\_kdl} & muri inclinati \\
 tre server & una funzione per chiudere il goal (\fn{end\_goal}, \fn{finish\_step}, \fn{end\_motion}) con \texttt{enum class Outcome} & nuovi casi di uscita \\
-launch & topic relativi (\texttt{cmd\_vel}, \texttt{scan}, \texttt{wall\_pose}) rimappati & \texttt{twist\_mux}, visione senza marker \\
+launch & topic relativi (\texttt{cmd\_vel}, \texttt{scan}, \texttt{wall\_pose}) rimappati & \texttt{twist\_mux} (fatto), visione senza marker \\
 coordinatore & \file{config/mission.yaml}; pose del braccio con nome e orientamento (\texttt{observation}, \texttt{travel}); \fn{check\_obstacle} & posa di viaggio che guarda avanti; ambiente sconosciuto \\
 \bottomrule
 \end{tabularx}

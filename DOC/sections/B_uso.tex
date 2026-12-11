@@ -95,14 +95,15 @@ Simulazione nuova nell'arena a ogni prova. Mappa (gi\`a nel repository):
 \begin{lstlisting}[language=bash]
 ros2 launch husky_ur_navigation husky_slam.launch.py
 ros2 run teleop_twist_keyboard teleop_twist_keyboard \
-  --ros-args -r cmd_vel:=/platform/cmd_vel_unstamped
+  --ros-args -r cmd_vel:=/platform/cmd_vel_teleop
 cd ~/ros2_ws/src/husky_ur_navigation/maps && ros2 run nav2_map_server \
   map_saver_cli -f arena --ros-args -p save_map_timeout:=10.0
 \end{lstlisting}
 Navigazione, passaggio bloccato e allineamento:
 \begin{lstlisting}[language=bash]
 ros2 launch husky_ur_navigation husky_navigation.launch.py
-ros2 run husky_ur_navigation laser_align_node --ros-args -p use_sim_time:=true
+ros2 run husky_ur_navigation laser_align_node --ros-args -p use_sim_time:=true \
+  -r cmd_vel:=/platform/cmd_vel_align -r scan:=/platform/scan
 ros2 run husky_ur_navigation blocked_passage.py --ros-args \
   -p use_sim_time:=true -p goal_x:=6.0 -p goal_y:=0.0
 # dopo "passage blocked"
@@ -121,7 +122,7 @@ ign service -s /world/arena/remove --reqtype ignition.msgs.Entity \
 \begin{lstlisting}[language=bash]
 # guida della base da tastiera (i , j l k)
 ros2 run teleop_twist_keyboard teleop_twist_keyboard \
-  --ros-args -r cmd_vel:=/platform/cmd_vel_unstamped
+  --ros-args -r cmd_vel:=/platform/cmd_vel_teleop
 
 # statistiche dell'errore di ogni moto, lanciando con: ... 2>&1 | tee /tmp/run.log
 grep "Motion completed" /tmp/run.log
@@ -146,7 +147,8 @@ cd ~/ros2_ws && colcon build --symlink-install && source install/setup.bash
 \toprule
 Topic & Descrizione \\
 \midrule
-\topic{/platform/cmd\_vel\_unstamped} & comando di velocit\`a della base (\texttt{Twist}) \\
+\topic{/platform/cmd\_vel\_unstamped} & comando di velocit\`a della base (\texttt{Twist}), scelto da \texttt{twist\_mux} \\
+\topic{/cmd\_vel}, \topic{/platform/cmd\_vel\_align}, \topic{/platform/cmd\_vel\_teleop} & ingressi di \texttt{twist\_mux}: Nav2, allineamento, tastiera \\
 \topic{/platform/odom} & odometria delle ruote, ingresso dell'EKF \\
 \topic{/platform/odom/filtered} & odometria dell'EKF, letta da Nav2 \\
 \topic{/platform/imu} & IMU della base \\

@@ -66,7 +66,7 @@ public:
     tf_buffer_ = std::make_unique<tf2_ros::Buffer>(this->get_clock());
     tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
 
-    // Relative topic names, remapped by the launch file (base controller now, a twist_mux input later)
+    // Relative topic names, remapped by the launch file (cmd_vel: the alignment input of twist_mux)
     publisher_ = this->create_publisher<geometry_msgs::msg::Twist>("cmd_vel", 10);
     segments_publisher_ = this->create_publisher<geometry_msgs::msg::PoseArray>("wall_segments", 10);
     subscription_ = this->create_subscription<sensor_msgs::msg::LaserScan>(

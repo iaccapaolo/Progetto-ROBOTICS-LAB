@@ -24,22 +24,16 @@ soglia.
 
 \paragraph{Verifica della presa.} I controlli prima dell'\texttt{attach} sono
 geometrici, sulla posa misurata della pinza (sezione~\ref{sec:attach}): non
-verificano il contatto. Due miglioramenti:
-\begin{itemize}
-  \item \emph{rilevazione del contatto}: un sensore di contatto di Gazebo
+verificano il contatto; dopo il sollevamento il lidar controlla che il muro
+sia salito (sezione~\ref{sec:verifica-presa}). Si potrebbe aggiungere la
+\emph{rilevazione del contatto}: un sensore di contatto di Gazebo
         sulla piastra della pinza, che pubblica le collisioni con il link del
         muro (da configurare tenendo conto della fusione dei link fissi in
         \texttt{arm\_wrist\_3\_link}), oppure la coppia esterna stimata come
         differenza tra le coppie applicate e quelle del modello,
         $\hat\tau_{ext} = \tau - \hat M\ddot q - \hat C\dot q - \hat g$, che
-        cresce quando la pinza preme sul muro;
-  \item \emph{verifica dopo il sollevamento}: dopo pochi centimetri, controllo
-        che il muro sia salito con la pinza, dalle coppie di gravit\`a (come su
-        un robot reale, che le vede crescere del peso del muro) o dalla
-        telecamera di profondit\`a; se fallisce, sgancio, risalita e nuovo
-        tentativo. Il numero di tentativi diventa una grandezza dei criteri di
-        successo.
-\end{itemize}
+        cresce quando la pinza preme sul muro. Il numero di tentativi di presa
+        pu\`o diventare una grandezza dei criteri di successo.
 
 \paragraph{Muri inclinati o stesi.} Il nodo di presa vale per un muro dritto
 su pavimento piano: usa solo l'imbardata del marker e si avvicina lungo la
@@ -117,21 +111,38 @@ ne migliorerebbe la stima.
 pacchetto del corso, la base esplorerebbe da sola le zone sconosciute,
 senza un goal dato a mano (facoltativo).
 
-\paragraph{Muri fuori dal percorso.} Ogni muro rosso riconosciuto entro 8~m
-ferma la navigazione, anche se non chiude il passaggio. Un controllo sul
-percorso di Nav2 (il muro \`e un blocco solo se il percorso passa entro mezzo
-ingombro da esso) permetterebbe muri rossi anche fuori dal percorso.
-
 \paragraph{Imbardata dalla telecamera.} Con il muro visto in parte, l'asse
 principale dell'ingombro pu\`o essere sbagliato; oggi lo corregge un segmento
 della scansione, se c'\`e. Un riquadro orientato calcolato solo sui punti delle
 facce verticali visibili, o il confronto tra pi\`u immagini, renderebbe la
 stima indipendente dal lidar.
 
-\paragraph{Ingombro con il braccio.} Nella posa di trasporto il punto di presa
-sporge di 15~cm dall'ingombro di Nav2. Con ostacoli alti (mondo \texttt{warehouse}) serve un
-ingombro allungato in avanti, o una posa di trasporto pi\`u raccolta.
+\paragraph{Muri fuori dal percorso.} Ogni muro rosso riconosciuto entro 8~m
+ferma la navigazione, anche se non chiude il passaggio. \`E stato provato un
+controllo sul percorso di Nav2 (\topic{/plan}): il muro era un blocco solo se
+il percorso passava a meno di 0{,}40~m dal suo rettangolo, o se il
+pianificatore falliva. Su percorsi sintetici funzionava, ma in due missioni
+nel mondo \texttt{warehouse} \`e fallito e il controllo \`e stato tolto. Un
+muro che chiude una porta non \`e mai sul percorso: \`e nella mappa dei
+costi, e il pianificatore gli gira intorno o fallisce. Con SLAM, poi, il
+pianificatore \`e ottimista: traccia percorsi attraverso le zone ancora
+sconosciute e fallisce solo quando la mappa le chiude, tardi e con la base in
+una posizione qualsiasi. Nella seconda missione la base ha trovato il secondo
+muro a 1{,}26~m, di lato, e l'allineamento si \`e fermato. Un criterio
+geometrico, il muro \`e un blocco se i varchi liberi ai lati della sua faccia
+sono pi\`u stretti della base, non dipenderebbe dal pianificatore.
 
-\paragraph{Comandi della base.}
-\texttt{twist\_mux} sceglierebbe con priorit\`a tra le sorgenti di comando
-della base (tastiera, Nav2, allineamento), al posto del ponte.
+\paragraph{Ingombro con il braccio.} Nella posa di trasporto pinza e
+telecamera sporgono davanti alla base fino a 0{,}67~m dal centro, a pi\`u di
+0{,}7~m da terra, dove il lidar non vede. \`E stato provato un ingombro di Nav2
+con un naso stretto davanti (largo 0{,}12~m, fino a 0{,}67~m): Nav2 lo
+accettava e navigava nell'arena, ma nel mondo \texttt{warehouse} la base
+restava ferma circa 40~s accanto al primo muro posato, a 0{,}65~m sulla sua
+destra (\emph{collision ahead} del controllore, poi una retromarcia di
+recupero); con il rettangolo, nella stessa posizione, circa 4~s. L'ingombro di Nav2 \`e in 2D: il naso, che
+nella realt\`a passa sopra il muro alto 0{,}35~m, ruotando sul posto spazza un
+cerchio di 0{,}70~m e tocca la sua faccia. Il naso \`e stato tolto. La
+soluzione \`e vedere gli ostacoli alti in 3D: la telecamera di profondit\`a,
+che nella posa di trasporto guarda gi\`a avanti, potrebbe alimentare uno
+strato \texttt{voxel\_layer} delle mappe dei costi.
+

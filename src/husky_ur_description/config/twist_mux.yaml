@@ -1,0 +1,24 @@
+# twist_mux: the velocity command sources of the base, one topic each, and the one sent to the wheel controller
+# (/platform/cmd_vel_unstamped). Among the sources that published within their timeout, the one with the highest
+# priority wins; a source that stops publishing loses control after its timeout. The timeouts are 5 periods of the
+# slowest publisher: Nav2 at 10-20 Hz, laser_align_node at the scan rate (10 Hz). The keyboard publishes at each key
+# press, repeated while the key is held.
+twist_mux:
+  ros__parameters:
+    use_sim_time: true
+    topics:
+      # Nav2: controller, through the velocity smoother, and behaviours such as Spin
+      navigation:
+        topic: /cmd_vel
+        timeout: 0.5
+        priority: 10
+      # Laser alignment in front of the wall; it publishes only while an AlignBase goal is running
+      alignment:
+        topic: /platform/cmd_vel_align
+        timeout: 0.5
+        priority: 50
+      # Keyboard (teleop_twist_keyboard): a person can take over the base at any time, even during a mission
+      keyboard:
+        topic: /platform/cmd_vel_teleop
+        timeout: 0.5
+        priority: 100

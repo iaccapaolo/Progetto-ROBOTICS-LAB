@@ -87,13 +87,6 @@ def generate_launch_description():
         condition=IfCondition(use_slam),
     )
 
-    # Nav2 velocity commands (/cmd_vel) to the Husky base controller
-    cmd_vel_relay = Node(
-        package='husky_ur_navigation',
-        executable='cmd_vel_relay.py',
-        output='screen',
-    )
-
     rviz_node = Node(
         package='rviz2',
         executable='rviz2',
@@ -108,6 +101,5 @@ def generate_launch_description():
         saved_map_navigation,
         slam,
         slam_navigation,
-        cmd_vel_relay,
         rviz_node,
     ])

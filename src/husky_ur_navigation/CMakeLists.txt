@@ -39,7 +39,7 @@ install(DIRECTORY config launch maps rviz
 )
 
 # Python nodes
-install(PROGRAMS scripts/cmd_vel_relay.py scripts/blocked_passage.py scripts/mission_coordinator.py
+install(PROGRAMS scripts/blocked_passage.py scripts/mission_coordinator.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

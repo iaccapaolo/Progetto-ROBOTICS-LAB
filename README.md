@@ -73,7 +73,7 @@ Progetto-ROBOTICS-LAB/
 └── src/
     ├── husky_ur_description/    # modello del robot, controllori, mondi, avvio di Gazebo
     │   ├── urdf/                # robot completo, ros2_control del braccio, sensori, pinza
-    │   ├── config/              # controllers.yaml, localization.yaml (EKF)
+    │   ├── config/              # controllers.yaml, localization.yaml (EKF), twist_mux.yaml (comandi della base)
     │   ├── models/              # wall (muro con marcatore ArUco), wall_plain (senza), arredi del deposito da Gazebo Fuel
     │   ├── worlds/              # vedi la tabella dei mondi
     │   ├── scripts/             # start_simulation (avvio), magnet_gripper (pinza con più muri)
@@ -90,7 +90,7 @@ Progetto-ROBOTICS-LAB/
         ├── config/              # slam.yaml, navigation.yaml, mission.yaml
         ├── launch/              # husky_slam, husky_navigation, mission
         ├── maps/arena.*         # mappa dell'arena
-        ├── scripts/             # cmd_vel_relay, blocked_passage, mission_coordinator
+        ├── scripts/             # blocked_passage, mission_coordinator
         └── src/laser_align_node.cpp  # allineamento al muro, azione AlignBase
 ```
 
@@ -124,7 +124,8 @@ Il file di avvio fa partire la simulazione con il braccio e, dopo `nav_delay` se
 Ogni passo ha un tempo massimo: 60 s per l'allineamento, 30 s per un moto del braccio o un passo di presa. Alcuni errori hanno un ripiego:
 - una navigazione fallita senza un muro in vista viene ripetuta, fino a 3 volte (`retries`);
 - dopo una rimozione, una manovra di recupero senza un nuovo ostacolo non è un errore: il coordinatore invia di nuovo la destinazione;
-- se Nav2 non raggiunge il punto davanti al muro (vedi sotto), l'allineamento parte da dove si trova la base.
+- se Nav2 non raggiunge il punto davanti al muro (vedi sotto), l'allineamento parte da dove si trova la base;
+- se dopo `lift` il muro è ancora a terra, la pinza lo lascia e la presa ricomincia da `approach`, fino a 3 volte.
 
 Gli altri errori fermano la missione, che stampa `Mission failed: <passo>`.
 
@@ -208,10 +209,10 @@ ros2 action send_goal --feedback /arm/grasp_step husky_ur_interfaces/action/Gras
 
 Con `wall_detection:=depth` la stessa sequenza usa la posa stimata dalla profondità, senza il marcatore; il mondo `wall_plain` ha il muro senza marcatore. La posizione del muro si controlla con `ign model -m wall_1 -p`. Il punto di deposito a sinistra e la rotazione del muro in quel punto sono parametri di `aruco_grasp_node` in `kdl_param.yaml`; quello a destra è il suo simmetrico rispetto all'asse della base.
 
-Per guidare la base con la tastiera (tasti `i`, `,`, `j`, `l`, e `k` per fermarsi):
+Per guidare la base con la tastiera (tasti `i`, `,`, `j`, `l`, e `k` per fermarsi); la tastiera ha la priorità su Nav2 e sull'allineamento, quindi funziona anche durante una missione:
 
 ```bash
-ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -r cmd_vel:=/platform/cmd_vel_unstamped
+ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -r cmd_vel:=/platform/cmd_vel_teleop
 ```
 
 ### Navigazione della base
@@ -225,7 +226,7 @@ ros2 launch husky_ur_control husky_ur_kdl.launch.py
 # in un altro terminale
 ros2 launch husky_ur_navigation husky_slam.launch.py
 # in un altro terminale: guidare piano in entrambe le stanze, vicino ai muri
-ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -r cmd_vel:=/platform/cmd_vel_unstamped
+ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -r cmd_vel:=/platform/cmd_vel_teleop
 # quando tutta l'arena compare nella mappa
 cd ~/ros2_ws/src/husky_ur_navigation/maps && ros2 run nav2_map_server map_saver_cli -f arena --ros-args -p save_map_timeout:=10.0
 ```
@@ -238,7 +239,7 @@ cd ~/ros2_ws/src/husky_ur_navigation/maps && ros2 run nav2_map_server map_saver_
 ros2 launch husky_ur_navigation husky_navigation.launch.py
 ```
 
-Avvia il server della mappa, AMCL, Nav2, il nodo che inoltra i comandi di velocità alla base e RViz. In RViz la scansione del lidar deve cadere sui muri della mappa; altrimenti si corregge la posa con il pulsante `2D Pose Estimate`. Le destinazioni si inviano con il pulsante `Nav2 Goal` oppure da terminale:
+Avvia il server della mappa, AMCL, Nav2 e RViz; i comandi di Nav2 arrivano alla base attraverso `twist_mux`, avviato con la simulazione. In RViz la scansione del lidar deve cadere sui muri della mappa; altrimenti si corregge la posa con il pulsante `2D Pose Estimate`. Le destinazioni si inviano con il pulsante `Nav2 Goal` oppure da terminale:
 
 ```bash
 ros2 action send_goal /navigate_to_pose nav2_msgs/action/NavigateToPose "{pose: {header: {frame_id: map}, pose: {position: {x: 2.0, y: 1.0}, orientation: {z: 0.0, w: 1.0}}}}" --feedback
@@ -255,7 +256,7 @@ Con `mission:=false` il coordinatore non parte e la destinazione si invia da RVi
 **Passaggio bloccato e allineamento, a mano.** Con la navigazione in esecuzione:
 
 ```bash
-ros2 run husky_ur_navigation laser_align_node --ros-args -p use_sim_time:=true -r cmd_vel:=/platform/cmd_vel_unstamped -r scan:=/platform/scan
+ros2 run husky_ur_navigation laser_align_node --ros-args -p use_sim_time:=true -r cmd_vel:=/platform/cmd_vel_align -r scan:=/platform/scan
 # in un altro terminale
 ros2 run husky_ur_navigation blocked_passage.py --ros-args -p use_sim_time:=true -p goal_x:=6.0 -p goal_y:=0.0
 # quando compare "passage blocked, run the laser alignment"
@@ -272,8 +273,10 @@ ign service -s /world/arena/remove --reqtype ignition.msgs.Entity --reptype igni
 
 | Nome | Tipo | Descrizione |
 | --- | --- | --- |
-| `/platform/cmd_vel_unstamped` | `geometry_msgs/msg/Twist` | comando di velocità della base |
-| `/cmd_vel` | `geometry_msgs/msg/Twist` | comando di Nav2, inoltrato alla base da `cmd_vel_relay.py` |
+| `/platform/cmd_vel_unstamped` | `geometry_msgs/msg/Twist` | comando di velocità della base, scelto da `twist_mux` |
+| `/cmd_vel` | `geometry_msgs/msg/Twist` | comando di Nav2, ingresso di `twist_mux` (priorità 10) |
+| `/platform/cmd_vel_align` | `geometry_msgs/msg/Twist` | comando di `laser_align_node`, ingresso di `twist_mux` (priorità 50) |
+| `/platform/cmd_vel_teleop` | `geometry_msgs/msg/Twist` | comando da tastiera, ingresso di `twist_mux` (priorità 100) |
 | `/platform/odom` | `nav_msgs/msg/Odometry` | odometria delle ruote, ingresso dell'EKF |
 | `/platform/odom/filtered` | `nav_msgs/msg/Odometry` | odometria dell'EKF, usata da Nav2 |
 | `/platform/imu` | `sensor_msgs/msg/Imu` | IMU della base, 100 Hz |
@@ -329,6 +332,7 @@ ign service -s /world/arena/remove --reqtype ignition.msgs.Entity --reptype igni
 - **Marcatore:** `aruco_ros single`, con i parametri del suo `single.launch.py`, pubblica la posa del marcatore in `arm_base_link`. Il lato del marcatore (`marker_size`, 0,08 m) deve essere esatto: con un valore sbagliato tutte le distanze sono scalate dello stesso fattore.
 - **Posa di osservazione:** 40 cm sopra il muro, con il punto di presa 7 cm oltre il centro del muro perché la telecamera è 7 cm dietro il punto di presa. Così il muro resta al centro dell'immagine anche se la base si ferma fino a 15 cm fuori posizione.
 - **Nodo di presa:** `aruco_grasp_node` riceve la posa del muro sul topic relativo `wall_pose`, collegato dal file di avvio ad ArUco o al rilevatore senza marcatore. Il passo `approach` congela la posa (vicino alla piastra il muro non si vede più) e ne ricava il sistema di riferimento di presa, con la sola rotazione attorno alla verticale; tutte le pose della sequenza sono questo sistema arretrato lungo l'asse z della pinza.
+- **Verifica dopo il sollevamento:** il piano del lidar è a 0,22 m da terra e il muro sollevato di 0,35 m ne esce. Prima della presa il coordinatore memorizza la faccia del muro vista dal lidar; dopo `lift`, alla prima scansione successiva, la faccia non deve esserci più entro 10 cm (`lift_check_distance`). Se c'è, il muro non è salito (magnete che non ha tenuto, muro scivolato): il coordinatore manda lo sgancio, riporta il braccio nella posa di osservazione e ripete la presa. Il controllo usa un sensore diverso da quello che ha guidato la presa, e non dipende dalla simulazione del magnete.
 - **Controlli:** prima di scendere, `grasp` confronta un nuovo rilevamento con quello congelato e ripete l'avvicinamento se il muro si è spostato di più di 1 cm o 3°. `attach` parte solo se la pinza, misurata con TF, è entro 1 cm dal centro della piastra, 5 mm in altezza e 3° in rotazione: il giunto di Gazebo aggancerebbe a qualsiasi distanza, e questi controlli sostituiscono la fisica di un magnete.
 - **Rilevamento senza marcatore:** `wall_detector_node` (C++, PCL) costruisce la nuvola di punti dall'immagine di profondità con il modello della telecamera (`image_geometry`); i raggi dei pixel si calcolano una sola volta dal primo `camera_info`. Ogni punto viene portato in `arm_base_link` e tenuto solo tra 20 cm e 1 m da terra. Poi: un punto per cella di 5 mm (`VoxelGrid`), oggetti separati (`EuclideanClusterExtraction`), sommità di ogni oggetto come piano orizzontale (`SACSegmentation`, RANSAC), riquadro orientato della sommità dagli autovettori della covarianza delle coordinate orizzontali. L'oggetto con la sommità di 0,40 × 0,10 m a 0,355 m da terra è il muro; la posa è il centro della sommità, con la rotazione perpendicolare al lato lungo, nello stesso formato della posa ArUco. Il ciclo sui pixel usa operazioni su `float` e non prodotti di Eigen, lenti senza ottimizzazioni di compilazione, e il nodo elabora sempre l'immagine più recente (coda di un messaggio): 10 pose al secondo con 0,025 s di ritardo, sotto i 0,5 s oltre i quali il nodo di presa scarta una posa (`max_marker_age`).
 - **Muro visto da lontano:** dalla posa di trasporto la telecamera vede il muro di lato, senza la sommità. Un oggetto che poggia sul pavimento (la sua parte più bassa arriva entro 4 cm dal taglio a 0,20 m), con il punto più alto alla quota del muro, abbastanza punti per la sua distanza (almeno quelli della faccia più piccola del muro sopra il taglio), l'ingombro non più grande del muro e almeno metà dei punti rossi, viene pubblicato su `/wall_detector/far` con posizione e rotazione. La portata della telecamera è 10 m, come quella del lidar. Con il muro visto solo in parte la rotazione può essere sbagliata: la correggono i segmenti della scansione (vedi *Passaggio bloccato*).
@@ -337,6 +341,7 @@ ign service -s /world/arena/remove --reqtype ignition.msgs.Entity --reptype igni
 
 ### Base e navigazione
 
+- **Sorgenti dei comandi:** Nav2, `laser_align_node` e la tastiera comandano la base, ciascuno sul proprio topic. `twist_mux`, avviato con la simulazione, inoltra al controllore delle ruote il comando della sorgente con la priorità più alta tra quelle che hanno pubblicato negli ultimi 0,5 s: tastiera (100), allineamento (50), Nav2 (10). Prima i tre nodi pubblicavano sullo stesso topic e non si sovrapponevano solo perché il coordinatore annulla la navigazione prima dell'allineamento; ora una sorgente più importante prende il controllo da sola, e una che smette di pubblicare lo perde dopo 0,5 s. La tastiera ha la priorità più alta per poter riprendere la base a mano in qualunque momento; l'allineamento sta sopra Nav2 perché parte quando la navigazione è stata appena annullata, e una manovra di Nav2 ancora in corso non deve disturbarlo. Sostituisce il nodo che ripubblicava i comandi di Nav2 sul topic della base.
 - **Controllore delle ruote:** `diff_drive_controller`, perché le due ruote di ciascun lato ricevono lo stesso comando. Il moltiplicatore della carreggiata è tarato a 1,90: con il valore di Clearpath per il robot reale (1,875) la rotazione stimata era il 5% più grande di quella vera, misurata ruotando sul posto e confrontando con la posa di Gazebo.
 - **Odometria con EKF:** `robot_localization` pubblica `odom → base_link` fondendo le velocità delle ruote con la velocità di rotazione del giroscopio, come fa Clearpath, senza usare l'angolo delle ruote, che deriva per lo slittamento. È l'EKF locale della REP-105 (`map → odom → base_link`), in 2D; con le covarianze scelte la velocità di rotazione la decide il giroscopio. La posa reale (`/platform/ground_truth`) serve solo a misurare gli errori. In una prova con diverse rotazioni sul posto, errore di orientamento di 0,06° con l'EKF contro 21° con le sole ruote.
 - **Mappa:** `slam_toolbox` in modalità sincrona, con il `slam.yaml` del corso. Con un lidar di 180° e pareti lunghe e senza dettagli, i valori del corso ruotavano un'intera stanza di circa 25°; `minimum_travel_distance` e `minimum_travel_heading` a 0,2 e la funzione di perdita `HuberLoss` lo evitano.
@@ -361,7 +366,7 @@ ign service -s /world/arena/remove --reqtype ignition.msgs.Entity --reptype igni
 
   La tolleranza di posizione è di 15 cm perché la base non può spostarsi di lato: correggere pochi centimetri laterali richiede grandi rotazioni, che possono far uscire il muro dal campo visivo. L'errore laterale resta entro i ±27 cm che la telecamera vede dalla posa di osservazione.
 - **Lato del deposito:** il muro viene posato accanto alla base, nei punti simmetrici `(-0.10, ±0.65)` di `arm_base_link`, ruotato di ±90°. Con la base allineata, il coordinatore legge `/map` (SLAM o mappa salvata) e misura per ciascun lato la distanza tra il rettangolo del muro posato e la cella occupata più vicina, contando anche i muri già posati, che il coordinatore ricorda a parte perché la mappa salvata non li contiene. Un lato va bene se la distanza è almeno `deposit_margin` (0,15 m). Un lato con celle sconosciute entro il margine viene dopo uno senza; tra due lati validi vince quello con più spazio, fino a `deposit_room` (1 m), oltre il quale vale `deposit_side` (sinistra). Se nessun lato va bene la missione si ferma, invece di posare il muro su un ostacolo. Il lato passa al passo `place` nel campo `side` di `GraspStep`. Il punto di deposito è scritto in `kdl_param.yaml` (`place_position`, `place_yaw`) e in `mission.yaml` (`deposit_position`, `deposit_yaw`): i due devono coincidere, e `aruco_grasp_node` va avviato con `kdl_param.yaml`, perché il suo valore predefinito è diverso.
-- **Memoria dei muri:** un muro visto entro 0,5 m da uno già ricordato è lo stesso muro. Prima del rilascio il coordinatore legge da TF dove sta posando il muro e ignora i muri visti entro 0,5 m da lì, altrimenti tornerebbe a rimuovere il muro appena spostato. Dopo ogni rimozione gli altri muri vengono dimenticati e rivisti dalla posa di trasporto, perché da vicino, mentre il braccio lavora, parti dell'edificio possono sembrare un muro. Limiti: ogni muro rosso entro 8 m è un blocco, anche se non è sul percorso; con la mappa salvata è previsto un solo ostacolo nuovo alla volta.
+- **Memoria dei muri:** un muro visto entro 0,5 m da uno già ricordato è lo stesso muro. Prima del rilascio il coordinatore legge da TF dove sta posando il muro e ignora i muri visti entro 0,5 m da lì, altrimenti tornerebbe a rimuovere il muro appena spostato. Dopo ogni rimozione gli altri muri vengono dimenticati e rivisti dalla posa di trasporto, perché da vicino, mentre il braccio lavora, parti dell'edificio possono sembrare un muro. Limite: con la mappa salvata è previsto un solo ostacolo nuovo alla volta.
 - **Trasformazioni nel sistema `map`:** `slam_toolbox` pubblica `map → odom` con un certo ritardo, quindi si usa `lookup_transform_full` con `odom` come sistema fisso: `odom → base` all'istante della misura, `map → odom` all'ultimo disponibile. Le trasformazioni si fanno nel ciclo di `navigate()` e non nelle funzioni chiamate all'arrivo dei messaggi, che condividono il thread del ricevitore di TF: un'attesa lì bloccherebbe proprio l'arrivo della trasformazione.
 
 ### Azioni e missione
@@ -378,6 +383,7 @@ Le prove sono singole, salvo dove indicato: la verifica su 10 missioni è previs
 - **Visione:** posa del marcatore con errori di 0,6, 0,2 e 1,5 mm e 0,2° rispetto alla posa reale di Gazebo. La posa dalla profondità coincide con quella ArUco entro 0,1 mm nel piano, 1,2 mm in quota e 0,12°, e la sequenza di presa funziona con entrambe.
 - **Colore:** nel mondo `office` il muro è stato accettato con il 91–100% di punti rossi, da 1 a 4,2 m (visto da vicino e dall'alto scende al 49–68%, ma lì conta il controllo dall'alto). In `office_test` il blocco grigio, della forma del muro, è stato scartato con lo 0% e il robot è andato verso il muro rosso.
 - **Allineamento:** partendo a 2,8 m dal muro, la base arriva al punto entro 8 cm, con la faccia entro 2 cm da 0,75 m. Muro visto di spigolo, su scansioni sintetiche con la risoluzione del lidar: normale della faccia con errore di 0,001–0,009 rad tra 0° e 70° e fino a 4,5 m (0,05–0,15 rad senza la divisione negli spigoli). Con una base cinematica simulata, partendo a circa 70° dalla faccia, l'allineamento termina con 0,003 rad di errore; senza la divisione negli spigoli si interrompeva.
+- **Verifica della presa,** nel mondo `wall` con i passi a mano: con il muro a terra il controllo segnala il muro ancora nella scansione; dopo `attach` lo sgancio lo libera e il braccio torna nella posa di osservazione; la presa ripetuta solleva il muro e il controllo lo conferma.
 - **Lato del deposito:** su mappe sintetiche, parete a 0,80 m sulla sinistra → destra; ostacoli su entrambi i lati → missione fermata; muro già posato o celle sconosciute sulla sinistra → destra; base ruotata di 90° → lato giusto. Deposito a destra provato con la sequenza manuale nel mondo `wall`.
 - **Missione nell'arena, mappa salvata:** completata in 3 prove su 3, in 34,5–35,7 s (fisica a 1 ms). I moti del braccio finiscono con meno di 0,6 mm di errore, tranne il trasporto al deposito (1,5–1,8 mm).
 - **Missione nell'arena senza mappa:** completata in 52,9 s, giro iniziale compreso. Muro riconosciuto a 3,45 m.
@@ -420,8 +426,11 @@ Le prove sono singole, salvo dove indicato: la verifica su 10 missioni è previs
   - [ ] valutazione misurata della localizzazione rispetto alla posa reale (rotazioni a più velocità, moltiplicatore non tarato, percorso chiuso, missione)
   - [ ] robot su una rampa: EKF in 3D, gravità del modello del braccio ricavata dall'orientamento della base, presa con l'orientamento completo del muro
   - [ ] localizzazione con GPS all'aperto, come in Basiri et al. (due EKF e `navsat_transform_node`)
-  - [ ] scelta tra più sorgenti di comando della base (`twist_mux`)
-  - [ ] verifica della presa (contatto, controllo dopo il sollevamento)
+  - [x] scelta tra più sorgenti di comando della base (`twist_mux`; provata con comandi sintetici e nella missione warehouse5: Nav2 e allineamento passano dal multiplexer)
+  - [x] verifica della presa dopo il sollevamento, con il lidar, e presa ripetuta (provata nel mondo `wall`; nella missione warehouse5 il muro sollevato è stato riconosciuto, la presa ripetuta non è servita)
+  - [ ] ingombro con il braccio nella posa di trasporto. Provato e tolto un naso davanti all'ingombro di Nav2 (fino a 0,67 m dal centro): l'ingombro è in 2D, e il naso, a più di 0,7 m da terra, bloccava la base accanto al muro appena posato, alto 0,35 m (20–40 s di stallo nelle missioni warehouse5 e warehouse6, circa 4 s con il rettangolo in warehouse7). Servono gli ostacoli alti in 3D (telecamera di profondità in uno strato `voxel_layer`)
+  - [ ] solo i muri che chiudono un passaggio sono un blocco. Provato e tolto un controllo sul percorso di Nav2: un muro che chiude una porta non è mai sul percorso, e con SLAM il pianificatore traccia percorsi nelle zone sconosciute e fallisce tardi (missioni warehouse4 e warehouse5). Da provare un criterio geometrico: varchi ai lati del muro più stretti della base
+  - [ ] contatto della pinza (sensore di contatto o coppia esterna stimata)
   - [ ] durata dei moti del braccio calcolata dalla lunghezza e da una velocità massima
   - [ ] muri che si muovono: posa aggiornata durante l'avvicinamento (controllo visivo)
   - [ ] filtro della posa del muro su più rilevamenti; carico non noto stimato dopo la presa
@@ -432,7 +441,7 @@ L'elenco completo dei file creati e modificati in ogni fase è nella cronologia 
 ## Crediti
 
 - **Corso RoboticsLab2026:** script Docker (`ros2_docker_scripts`), struttura del file di avvio del robot (`iiwa.launch.py` di `ros2_sensors_and_actuators`), classi KDL e `ros2_kdl_node` con il suo file di avvio (`ros2_kdl_package`), file di SLAM e navigazione, viste RViz e `reach_goal.py` (`ros2_fra2mo`), struttura dei nodi publisher e subscriber (`ros2_package`) e del pacchetto delle interfacce (`ros2_package_interfaces`), immagine del marcatore (`arucotag` di `ros2_iiwa`).
-- **Librerie:** modello dell'Husky, parametri del controllore delle ruote e dell'EKF (Clearpath: `clearpath_platform_description`, `clearpath_control`, `clearpath_sensors_description`); modello dell'UR5e (`ur_description`); `aruco_ros` (PAL Robotics); `slam_toolbox`, Nav2 e `nav2_simple_commander`; `robot_localization`; PCL, OpenCV, `cv_bridge`, `image_geometry`; `tf2`, `tf2_kdl`, `tf2_eigen`; mondo vuoto ed esempio del giunto staccabile di Gazebo.
+- **Librerie:** modello dell'Husky, parametri del controllore delle ruote e dell'EKF (Clearpath: `clearpath_platform_description`, `clearpath_control`, `clearpath_sensors_description`); modello dell'UR5e (`ur_description`); `aruco_ros` (PAL Robotics); `slam_toolbox`, Nav2 e `nav2_simple_commander`; `twist_mux` (PAL Robotics); `robot_localization`; PCL, OpenCV, `cv_bridge`, `image_geometry`; `tf2`, `tf2_kdl`, `tf2_eigen`; mondo vuoto ed esempio del giunto staccabile di Gazebo.
 - **Modelli di Gazebo Fuel** (OpenRobotics, https://app.gazebosim.org/OpenRobotics), in `husky_ur_description/models/`. Licenza CC-BY 4.0: `forklift`, `pallet` (Pallet_Standard), `pallet_jack`, `pallet_rack`, `picking_shelves` (Cole Biesemeyer); `storage_rack`, `metal_cabinet`, `white_cabinet`, `office_chair` (OfficeChairGrey; Wan Yi Seow); `desk`, `trash_bin` (Roselle Carmen); `large_crate`. Licenza CC0: `cardboard_box`. Modifiche: modelli statici, collisioni a scatole al posto delle mesh, texture ridotte a 1024 pixel, rosso e arancione resi gialli in `pallet_rack` e `forklift`. Ogni `model.config` riporta autore, licenza e modifiche.
 - **Documentazione di ROS 2:** tutorial sulla creazione delle azioni e su server e client delle azioni (C++ e Python).
 - **Articoli:** M. Basiri, J. Gonçalves, J. Rosa, A. Vale, P. Lima, *An autonomous mobile manipulator to build outdoor structures consisting of heterogeneous brick patterns*, SN Applied Sciences 3:558, 2021, https://doi.org/10.1007/s42452-021-04506-7 (citato come Basiri et al.).
@@ -447,8 +456,8 @@ L'elenco completo dei file creati e modificati in ogni fase è nella cronologia 
 | `docker_scripts/` | Corso (`ros2_docker_scripts`) | dipendenze del progetto, opzioni per la scheda grafica, comando come argomento aggiuntivo, prompt colorato |
 | `start.sh`, `connect.sh` | Nuovo | semplificano l'uso degli script del corso |
 | `husky_ur_description/urdf/` | Nuovo, con macro di Libreria | macro `a200` (Clearpath) e `ur_robot` (Universal Robots); IMU sul modello di `microstrain_imu`; giunto staccabile configurato come nell'esempio di Gazebo `detachable_joint.sdf` |
-| `husky_ur_description/config/` | Libreria | parametri della base e dell'EKF da `clearpath_control`, moltiplicatore tarato |
-| `husky_ur_description/launch/gazebo.launch.py` | Corso (`ros2_sensors_and_actuators`) | struttura di `iiwa.launch.py`; nuovi: avvio in pausa, muri letti dal file del mondo, argomento `world`, EKF |
+| `husky_ur_description/config/` | Libreria | parametri della base e dell'EKF da `clearpath_control`, moltiplicatore tarato; `twist_mux.yaml` nel formato degli esempi di `twist_mux`, con le sorgenti del progetto |
+| `husky_ur_description/launch/gazebo.launch.py` | Corso (`ros2_sensors_and_actuators`) | struttura di `iiwa.launch.py`; nuovi: avvio in pausa, muri letti dal file del mondo, argomento `world`, `twist_mux`, EKF |
 | `husky_ur_description/scripts/` | Nuovo, su modello del Corso | struttura dei nodi di `ros2_package`; `start_simulation.py` usa i servizi di `controller_manager` al posto dei suoi `spawner` |
 | `husky_ur_description/worlds/` | Libreria | da `empty.sdf` di Gazebo Fortress; stanze e muri nuovi |
 | `husky_ur_description/models/` (arredi) | Libreria (Gazebo Fuel) | vedi [Crediti](#crediti); modelli statici, collisioni a scatole, texture ridotte, colori cambiati |
@@ -463,7 +472,7 @@ L'elenco completo dei file creati e modificati in ogni fase è nella cronologia 
 | `husky_ur_navigation/launch/` | Corso (`ros2_fra2mo`) | da `fra2mo_slam`, `fra2mo_navigation` e `fra2mo_explore`; `mission.launch.py` nuovo, con la stessa struttura |
 | `husky_ur_navigation/maps/` | Generato | con `slam_toolbox` e `map_saver_cli` |
 | `husky_ur_navigation/scripts/blocked_passage.py` | Corso (`ros2_fra2mo`) | da `reach_goal.py`; nuovi il riconoscimento del blocco, il controllo della mappa dei costi, calcolato con NumPy (immagine integrale), e il riconoscimento del muro da scansione e telecamera |
-| `husky_ur_navigation/scripts/mission_coordinator.py`, `cmd_vel_relay.py` | Nuovo | client delle azioni dal tutorial di ROS 2 per Python |
+| `husky_ur_navigation/scripts/mission_coordinator.py` | Nuovo | client delle azioni dal tutorial di ROS 2 per Python |
 | `husky_ur_navigation/src/laser_align_node.cpp` | Nuovo, su modello del Corso | struttura dei nodi di `ros2_package`; segmentazione con il metodo di `laser_segmentation` (il metodo, non il codice); allineamento e segmenti lunghi quanto il muro da Basiri et al. |
 
 **Modifiche a `ros2_kdl_node.cpp`:** le modalità in posizione e in velocità sono invariate. Le modifiche sono:
@@ -484,3 +493,5 @@ Il progetto è stato sviluppato con l'aiuto di Claude (Anthropic). L'assistente 
 - **Fasi 0–6.2:** l'autore ha inserito ogni modifica nel repository, eseguito le prove in simulazione e revisionato il codice.
 - **Fase 6.3** (ambiente mai mappato, muro senza marcatore): l'assistente ha scritto le modifiche in un ramo separato e le ha verificate con prove sintetiche, simulazioni senza interfaccia grafica e la simulazione cinematica del braccio; l'autore ha eseguito le missioni complete e ha deciso l'unione nel ramo principale.
 - **Fase 6.4** (più muri): l'autore ha scelto l'impostazione (un modello di muro con un indice per muro, missione ripetuta, memoria dei muri, posa di trasporto centrale, riconoscimento dal colore insieme alla forma, criterio del lato del deposito, capannone di tre stanze con muri alti e arredi da Fuel, muro visto di spigolo, passo della fisica a 3 ms) ed eseguito gran parte delle missioni. L'assistente ha scritto il codice e il mondo, ha cercato e adattato i modelli di Fuel con licenza aperta, ha analizzato log e registrazioni delle missioni, e ha provato le modifiche su mappe e scansioni sintetiche e con una base cinematica simulata; le prime missioni con più muri le ha eseguite senza interfaccia grafica.
+- **Comandi della base con `twist_mux`:** l'autore ha chiesto di aggiungerlo; l'assistente ha scritto la configurazione e i collegamenti e li ha provati con comandi sintetici in una simulazione senza interfaccia grafica.
+- **Verifica della presa, ingombro con il braccio:** l'autore ha scelto le estensioni e, per l'ingombro, la soluzione poi tolta; l'assistente ha scritto il codice, ha misurato la sporgenza del braccio e ha provato le modifiche con la sequenza di presa a mano e con la navigazione nell'arena, in simulazioni senza interfaccia grafica.

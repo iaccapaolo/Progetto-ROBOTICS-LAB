@@ -73,8 +73,8 @@ def generate_launch_description():
         package='husky_ur_navigation',
         executable='laser_align_node',
         parameters=[{'use_sim_time': True}],
-        # Relative topics of the node: commands to the base controller, front lidar
-        remappings=[('cmd_vel', '/platform/cmd_vel_unstamped'),
+        # Relative topics of the node: commands to the alignment input of twist_mux, front lidar
+        remappings=[('cmd_vel', '/platform/cmd_vel_align'),
                     ('scan', '/platform/scan')],
         output='screen',
     )

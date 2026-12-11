@@ -12,7 +12,8 @@ project actions, sent as in the client of the ROS 2 tutorial "Writing an action 
 2. alignment of the base in front of the wall (AlignBase, laser_align_node);
 3. arm to the observation pose (MoveArm, ros2_kdl_node);
 4. side of the deposit, from the map, then grasp sequence (GraspStep, aruco_grasp_node), and arm back to the travel
-   pose;
+   pose. After the lift the wall must be gone from the scan (the lidar sees 0.22 m above the floor, the lifted wall
+   is higher): if it is still there, the gripper lets it go and the grasp starts again;
 5. navigation to the final goal again: steps 1-4 are repeated for every wall found on the way (phase 6.4).
 Every step has a timeout; the mission stops at the first failure and says where.
 """
@@ -27,6 +28,7 @@ import numpy as np
 import rclpy
 from rclpy.action import ActionClient
 from rclpy.time import Time
+from std_msgs.msg import Empty, String
 from tf2_ros import TransformException
 
 
@@ -41,7 +43,8 @@ class MissionCoordinator(BlockedPassageNavigator):
             self.declare_parameter(f'poses.{name}.rpy', [0.0, math.pi, 0.0])
         self.declare_parameter('align_timeout', 60.0)               # s
         self.declare_parameter('step_timeout', 30.0)                # s, one arm motion or one grasp step
-        self.declare_parameter('retries', 3)                        # attempts of the approach and grasp steps
+        self.declare_parameter('retries', 3)                        # attempts of approach, grasp, whole pick-up
+        self.declare_parameter('lift_check_distance', 0.10)         # m, wall face still this close after the lift
         self.declare_parameter('align_range', 2.0)                  # m, farther walls: Nav2 to a waypoint first
         self.declare_parameter('initial_scan', 2.0 * math.pi)       # rad turned on the spot at the start (0: none)
         self.declare_parameter('max_walls', 5)                      # walls removed at most, then the mission fails
@@ -57,6 +60,13 @@ class MissionCoordinator(BlockedPassageNavigator):
         self.align_client = ActionClient(self, AlignBase, '/platform/align_base')
         self.move_client = ActionClient(self, MoveArm, '/arm/move_arm')
         self.grasp_client = ActionClient(self, GraspStep, '/arm/grasp_step')
+        # Gripper: release after a failed lift, and its state (magnet_gripper.py)
+        self.detach_publisher = self.create_publisher(Empty, '/arm/gripper/detach', 10)
+        self.gripper_state = None
+        self.create_subscription(String, '/arm/gripper/state', self.gripper_callback, 10)
+
+    def gripper_callback(self, msg):
+        self.gripper_state = msg.data
 
     def wait_for_servers(self):
         for name, client in (('align_base', self.align_client), ('move_arm', self.move_client),
@@ -171,16 +181,51 @@ class MissionCoordinator(BlockedPassageNavigator):
         self.info(f'Deposit on the {side} (closest obstacle: {report})')
         return side
 
-    def remove_wall(self):
-        """Side of the deposit, observation pose, grasp sequence, arm back to the travel pose. True if the wall was
-        removed."""
-        side = self.deposit_side()
-        if side is None:
-            return False
-        if not self.move_arm('observation'):
-            return False
-        # approach and grasp may succeed at a later attempt: marker detected a moment after the motion,
-        # wall moved (the grasp step makes a new approach and ends with success false)
+    def wall_face(self):
+        """The face of the wall in front of the aligned base, from the last scan: (x, y) in the base frame, or None.
+        The segment of the scan closest to the point target_distance ahead of the base, within the tolerances of the
+        alignment."""
+        msg = self.segments_msg
+        if msg is None:
+            return None
+        faces = [(p.position.x, p.position.y) for p in msg.poses]
+        faces = [f for f in faces if math.hypot(f[0] - self.param('target_distance'), f[1]) < 0.3]
+        return min(faces, key=lambda f: math.hypot(f[0] - self.param('target_distance'), f[1]), default=None)
+
+    def wall_lifted(self, face):
+        """True if the wall is no longer in the scan where its face was (face: (x, y) in the base frame, which has
+        not moved since). The lidar sees 0.22 m above the floor, and the lifted wall is higher: a wall still there
+        was not lifted (magnet that did not hold, wall slipped off). Waits for a scan taken after the lift."""
+        since = self.get_clock().now()
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            rclpy.spin_once(self, timeout_sec=0.1)
+            msg = self.segments_msg
+            if msg is not None and Time.from_msg(msg.header.stamp) > since:
+                distance = self.param('lift_check_distance')
+                return not any(math.hypot(p.position.x - face[0], p.position.y - face[1]) < distance
+                               for p in msg.poses)
+        self.warn('No scan after the lift: the lift is not checked')
+        return True
+
+    def let_go(self):
+        """After a failed pick-up: releases the gripper and brings the arm back to the observation pose, to see the wall
+        again. True if the arm got there. The detach request is sent anyway (magnet_gripper.py ignores it if no wall is
+        held): the state 'attached' may arrive here a moment after the attach step has ended. Waits for 'detached',
+        at most 3 s (none comes if nothing was held)."""
+        self.detach_publisher.publish(Empty())
+        deadline = time.monotonic() + 3.0
+        while self.gripper_state != 'detached' and time.monotonic() < deadline:
+            rclpy.spin_once(self, timeout_sec=0.1)
+        return self.move_arm('observation')
+
+    def pick_up(self):
+        """approach, grasp, attach and lift, then the check that the wall left the floor. True if the wall is up.
+        approach and grasp may succeed at a later attempt: marker detected a moment after the motion, wall moved (the
+        grasp step makes a new approach and ends with success false)."""
+        face = self.wall_face()
+        if face is None:
+            self.warn('Wall face not in the scan: the lift will not be checked')
         for command in ('approach', 'grasp'):
             for _ in range(self.param('retries')):
                 if self.grasp_step(command):
@@ -188,7 +233,32 @@ class MissionCoordinator(BlockedPassageNavigator):
                 time.sleep(1.0)
             else:
                 return False
-        for command in ('attach', 'lift', 'place', 'lower'):
+        if not (self.grasp_step('attach') and self.grasp_step('lift')):
+            return False
+        if face is not None and not self.wall_lifted(face):
+            self.warn('The wall is still on the floor after the lift (still in the scan)')
+            return False
+        if face is not None:
+            self.info('Wall lifted: no longer in the scan')
+        return True
+
+    def remove_wall(self):
+        """Side of the deposit, observation pose, pick-up (repeated if the wall is not lifted), deposit, arm back to
+        the travel pose. True if the wall was removed."""
+        side = self.deposit_side()
+        if side is None:
+            return False
+        if not self.move_arm('observation'):
+            return False
+        retries = self.param('retries')
+        for attempt in range(1, retries + 1):
+            if self.pick_up():
+                break
+            if attempt == retries or not self.let_go():
+                self.error(f'Wall not picked up after {attempt} attempts')
+                return False
+            self.warn(f'Pick-up failed (attempt {attempt} of {retries}): grasp again')
+        for command in ('place', 'lower'):
             if not self.grasp_step(command, side if command == 'place' else ''):
                 return False
         # The wall is under the grasp point, about to be set down: where it will stay, in the map frame
