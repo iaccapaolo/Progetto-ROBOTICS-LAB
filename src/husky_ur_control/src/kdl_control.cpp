@@ -23,12 +23,3 @@ Eigen::VectorXd KDLController::idCntr(KDL::JntArray &_qd,
             + robot_->getCoriolis() + robot_->getGravity() /*friction compensation?*/;
 }
 
-Eigen::VectorXd KDLController::idCntr(KDL::Frame &_desPos,
-                                      KDL::Twist &_desVel,
-                                      KDL::Twist &_desAcc,
-                                      double _Kpp, double _Kpo,
-                                      double _Kdp, double _Kdo)
-{
-
-}
-

@@ -1,0 +1,80 @@
+\chapter{File del progetto}
+\label{app:file}
+
+I file sorgente della cartella \file{src/}, pacchetto per pacchetto. Non sono
+elencati i log, i prodotti della compilazione (\file{build/},
+\file{install/}, \file{\_\_pycache\_\_/}) e i file segnaposto
+\file{.gitkeep}; mesh e texture degli arredi sono riassunte in una riga.
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{5.4cm}>{\raggedright\arraybackslash}p{9.6cm}}
+\toprule
+\textbf{File} & \textbf{Scopo} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\multicolumn{2}{l}{\textbf{\texttt{husky\_ur\_description}}: modello, mondi, avvio della simulazione} \\
+\midrule
+\file{CMakeLists.txt}, \file{package.xml} & installazione di \file{config}, \file{launch}, \file{urdf}, \file{worlds}, \file{models} e dei due script; dipendenze \\
+\file{urdf/husky\_ur.urdf.xacro} & robot completo: base A200 di Clearpath e UR5e montato sulla piastra superiore, con pinza e sensori \\
+\file{urdf/arm.ros2\_control.xacro} & blocco \texttt{ros2\_control} del braccio: interfaccia di comando \texttt{effort} e posa di spawn \\
+\file{urdf/gripper.urdf.xacro} & pinza magnetica: piastra, punto di presa \texttt{arm\_grasp\_point}, un \texttt{DetachableJoint} per ogni muro del mondo \\
+\file{urdf/sensors.urdf.xacro} & lidar frontale, telecamera RGB-D al polso, IMU, posa vera (\texttt{OdometryPublisher}) e sistemi Gazebo dei sensori \\
+\file{config/controllers.yaml} & \texttt{controller\_manager} a 500~Hz, controller delle ruote (moltiplicatore 1{,}90), controller in coppia del braccio \\
+\file{config/localization.yaml} & EKF di \texttt{robot\_localization}: velocit\`a delle ruote e giroscopio, stima 2D \\
+\file{config/twist\_mux.yaml} & sorgenti dei comandi della base con priorit\`a e timeout: Nav2, allineamento, tastiera \\
+\file{launch/gazebo.launch.py} & Gazebo in pausa, spawn del robot, bridge ROS--Gazebo, pinza, EKF, \texttt{twist\_mux}, \file{start\_simulation.py}; argomenti \param{world} e \param{gz\_args} \\
+\file{scripts/start\_simulation.py} & configura e attiva i controller, sgancia i muri dalla pinza, poi avvia la simulazione \\
+\file{scripts/magnet\_gripper.py} & pinza unica verso gli altri nodi: inoltra \texttt{attach} al muro sotto la pinza, pubblica lo stato \\
+\file{worlds/arena.sdf} & due stanze con una porta chiusa da \texttt{wall\_1} (con marker): missione con la mappa salvata \\
+\file{worlds/office.sdf} & tre stanze mai mappate, due muri senza marker \\
+\file{worlds/office\_test.sdf} & come \file{office.sdf}, pi\`u un blocco grigio con la forma del muro, da ignorare \\
+\file{worlds/warehouse.sdf} & capannone con tre stanze, tre muri senza marker e arredi \\
+\file{worlds/wall.sdf}, \file{wall\_plain.sdf} & un muro 0{,}8~m davanti al robot, con o senza marker: prove del braccio e della presa \\
+\file{models/wall/model.sdf}, \file{model.config} & muro rosso da 1~kg con piastra di presa e marker ArUco 201; da qui il launch legge il carico \\
+\file{models/wall\_plain/model.sdf}, \file{model.config} & lo stesso muro senza marker \\
+\file{models/wall/textures/} & texture del marker \\
+\file{models/<arredo>/model.sdf}, \file{model.config} & arredi di Gazebo Fuel, statici, una scatola di collisione ciascuno: \texttt{cardboard\_box}, \texttt{desk}, \texttt{forklift}, \texttt{large\_crate}, \texttt{metal\_cabinet}, \texttt{office\_chair}, \texttt{pallet}, \texttt{pallet\_jack}, \texttt{pallet\_rack}, \texttt{picking\_shelves}, \texttt{storage\_rack}, \texttt{trash\_bin}, \texttt{white\_cabinet} \\
+\file{models/*/meshes/}, \file{materials/}, \file{*.glb} & mesh (\file{.dae}, \file{.obj}, \file{.mtl}, \file{.glb}) e texture ridotte degli arredi \\
+\midrule
+\multicolumn{2}{l}{\textbf{\texttt{husky\_ur\_interfaces}}: definizioni delle action} \\
+\midrule
+\file{CMakeLists.txt}, \file{package.xml} & generazione delle tre action con \texttt{rosidl}; dipendenze da \texttt{geometry\_msgs} e \texttt{action\_msgs} \\
+\file{action/MoveArm.action} & goal: posa del punto di presa; risultato con errore finale; feedback con tempo ed errore \\
+\file{action/GraspStep.action} & goal: passo della presa e lato del deposito; risultato con messaggio; feedback con errore \\
+\file{action/AlignBase.action} & goal: distanza della faccia e indizio opzionale sulla posizione del muro; risultato con distanza ed errore di imbardata \\
+\midrule
+\multicolumn{2}{l}{\textbf{\texttt{husky\_ur\_control}}: braccio, visione, presa} \\
+\midrule
+\file{CMakeLists.txt}, \file{package.xml} & tre eseguibili, compilazione \texttt{Release} di default; dipendenze (KDL, PCL, \texttt{cv\_bridge}, \texttt{aruco\_ros}\dots) \\
+\file{include/kdl\_robot.h}, \file{src/kdl\_robot.cpp} & \texttt{KDLRobot}: catena tra due link, $M$, $C$, $g$, cinematica diretta, Jacobiano, carico \\
+\file{include/kdl\_planner.h}, \file{src/kdl\_planner.cpp} & \texttt{KDLPlanner}: retta con legge oraria trapezoidale o cubica \\
+\file{include/kdl\_control.h}, \file{src/kdl\_control.cpp} & \texttt{KDLController::idCntr}: dinamica inversa nello spazio dei giunti \\
+\file{include/utils.h} & conversioni KDL--Eigen, pseudoinversa, errori di posizione e orientamento \\
+\file{src/ros2\_kdl\_node.cpp} & \texttt{ArmControlNode}: action \texttt{MoveArm} e topic \topic{/arm/goal\_pose}, CLIK e coppie a ogni stato dei giunti, carico all'aggancio \\
+\file{src/aruco\_grasp\_node.cpp} & action \texttt{GraspStep}: sette passi della presa dalla posa del muro, goal a \texttt{MoveArm}, controlli con TF, richieste alla pinza \\
+\file{src/wall\_detector\_node.cpp} & muro senza marker dalla profondit\`a con PCL: da lontano (colore, misure) e dall'alto (posa della sommit\`a) \\
+\file{config/kdl\_param.yaml} & parametri di \texttt{ros2\_kdl\_node} e \texttt{aruco\_grasp\_node} \\
+\file{launch/husky\_ur\_kdl.launch.py} & simulazione, nodo del braccio, \texttt{aruco\_ros}, rilevatore, nodo di presa; carico letto dal modello del muro \\
+\midrule
+\multicolumn{2}{l}{\textbf{\texttt{husky\_ur\_navigation}}: mappa, navigazione, allineamento, missione} \\
+\midrule
+\file{CMakeLists.txt}, \file{package.xml} & \texttt{laser\_align\_node}, tre script Python, cartelle installate; compilazione \texttt{Release} \\
+\file{src/laser\_align\_node.cpp} & action \texttt{AlignBase}: retta della faccia del muro nella scansione e guida della base davanti; segmenti su \topic{/wall\_segments} \\
+\file{scripts/blocked\_passage.py} & navigazione con Nav2 e riconoscimento del passaggio bloccato (mappa o telecamera); funzioni sulla mappa \\
+\file{scripts/mission\_coordinator.py} & missione completa: posa di trasporto, navigazione, allineamento, presa, lato del deposito, verifica, ripetizione per pi\`u muri \\
+\file{scripts/explore\_arena.py} & percorso fisso della base nell'arena per costruire la mappa salvata \\
+\file{config/navigation.yaml} & AMCL e server di Nav2 (solo i parametri diversi dai default di Humble) \\
+\file{config/slam.yaml} & \texttt{slam\_toolbox}: frame, topic, risoluzione, \texttt{HuberLoss} \\
+\file{config/mission.yaml} & parametri del coordinatore: tempi, tentativi, deposito, pose del braccio \\
+\file{launch/mission.launch.py} & missione in un solo launch \\
+\file{launch/husky\_navigation.launch.py} & mappa salvata con AMCL, oppure SLAM; Nav2 e RViz \\
+\file{launch/husky\_slam.launch.py} & \texttt{slam\_toolbox} sincrono, rimozione dei muri, RViz \\
+\file{launch/explore.launch.py} & simulazione, SLAM, esplorazione, salvataggio della mappa, chiusura \\
+\file{maps/arena.pgm}, \file{arena.yaml} & mappa salvata attuale, allineata al mondo \\
+\file{maps/arena\_old.pgm}, \file{arena\_old.yaml} & mappa precedente ($184 \times 96$ celle, ruotata di circa $5^\circ$), conservata per confronto; il suo YAML punta per\`o ad \file{arena.pgm} \\
+\file{rviz/navigation.rviz}, \file{slam\_view.rviz} & viste di RViz per navigazione e SLAM \\
+\end{longtable}
+
+Fuori da \file{src/}: \file{start.sh}, \file{connect.sh} e
+\file{docker\_scripts/} (immagine e container, capitolo~\ref{app:origine}).

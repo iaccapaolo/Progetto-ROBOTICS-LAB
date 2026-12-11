@@ -1,0 +1,52 @@
+% Shared preamble of the documents in DOC/ (report, workflow, architecture)
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[italian]{babel}
+\usepackage{lmodern}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,shapes.geometric,calc,fit}
+\usepackage{enumitem}
+\usepackage{etoolbox}
+\usepackage[hidelinks]{hyperref}
+
+% Code
+\definecolor{codebg}{gray}{0.95}
+\definecolor{codecomment}{rgb}{0.25,0.45,0.25}
+\definecolor{codekw}{rgb}{0.1,0.2,0.6}
+\lstset{
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{codebg},
+  commentstyle=\color{codecomment},
+  keywordstyle=\color{codekw}\bfseries,
+  frame=single,
+  rulecolor=\color{gray},
+  breaklines=true,
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false,
+  numbers=none,
+  captionpos=b
+}
+\lstdefinelanguage{yaml}{morecomment=[l]{\#}, sensitive=true}
+
+% Names of files, topics, functions, parameters
+\newcommand{\file}[1]{\texttt{#1}}
+\newcommand{\topic}[1]{\texttt{#1}}
+\newcommand{\fn}[1]{\texttt{#1}}
+\newcommand{\param}[1]{\texttt{#1}}
+\newcommand{\pinv}{^{\dagger}}
+% Long names: allow a line break after each underscore
+\DeclareRobustCommand{\_}{\textunderscore\allowbreak}
+
+% Long tables in a smaller font; wider spacing instead of overfull lines
+\AtBeginEnvironment{longtable}{\small}
+\setlength{\emergencystretch}{3em}
+\sloppy

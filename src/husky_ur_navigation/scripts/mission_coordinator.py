@@ -128,28 +128,20 @@ class MissionCoordinator(BlockedPassageNavigator):
         """Side of the base where the wall is set down, 'left' or 'right', from the map (SLAM or saved map): there the
         wall set down, as large as the wall with deposit_margin around it, must hold no occupied cell and no wall set
         down before. A side with unknown cells there comes after one without; between two sides with room, the one
-        with more room to the closest obstacle (up to deposit_room), then deposit_side. None if neither has room."""
-        while self.map is None:
-            rclpy.spin_once(self, timeout_sec=0.1)
+        with more room to the closest obstacle (up to deposit_room), then deposit_side. None if neither has room.
+        Only the map around each deposit is read: a cell farther than the half diagonal of the wall + deposit_room
+        (or deposit_margin) from its centre is farther than that from the wall, so it cannot change the choice."""
+        self.wait_map()
         try:
             t = self.tf_buffer.lookup_transform('map', 'arm_base_link', Time()).transform
         except TransformException as e:
             self.warn(f'Pose of the arm base not available: {e}; deposit on the {self.param("deposit_side")}')
             return self.param('deposit_side')
         base_yaw = yaw_of(t.rotation)
-        info = self.map.info
-        grid = np.asarray(self.map.data, dtype=np.int8).reshape(info.height, info.width)
-
-        def centres(rows, cols):
-            """Centres of cells in the map frame."""
-            return (info.origin.position.x + (cols + 0.5) * info.resolution,
-                    info.origin.position.y + (rows + 0.5) * info.resolution)
-
-        occupied = centres(*np.nonzero(grid >= 65))    # occupied_thresh of map_saver: 0.65
-        unknown = centres(*np.nonzero(grid < 0))
         px, py = self.param('deposit_position')
         half_x, half_y = 0.5 * self.param('wall_size')[0], 0.5 * self.param('wall_size')[1]
         margin = self.param('deposit_margin')
+        radius = math.hypot(half_x, half_y) + max(self.param('deposit_room'), margin)
         sides = []
         for side, sign in (('left', 1.0), ('right', -1.0)):
             # Wall set down on this side, in the map frame: centre and yaw
@@ -164,6 +156,9 @@ class MissionCoordinator(BlockedPassageNavigator):
                 dy = -(x - cx) * math.sin(yaw) + (y - cy) * math.cos(yaw)
                 return np.hypot(np.maximum(np.abs(dx) - half_x, 0.0), np.maximum(np.abs(dy) - half_y, 0.0))
 
+            # Occupied (occupied_thresh of map_saver: 0.65) and unknown cells around the wall set down
+            occupied = self.map_cells(cx, cy, radius, lambda g: g >= 65)
+            unknown = self.map_cells(cx, cy, radius, lambda g: g < 0)
             room = float(distance(*occupied).min()) if occupied[0].size else math.inf
             # Walls set down before, as points: their centre, half their long side from their edge
             for wx, wy in self.placed:
@@ -171,7 +166,8 @@ class MissionCoordinator(BlockedPassageNavigator):
             unseen = int(np.count_nonzero(distance(*unknown) < margin)) if unknown[0].size else 0
             sides.append((side, room, unseen))
         free = [entry for entry in sides if entry[1] >= margin]
-        report = ', '.join(f'{side} {room:.2f} m' + (f' ({unseen} unknown cells)' if unseen else '')
+        report = ', '.join((f'{side} {room:.2f} m' if math.isfinite(room) else f'{side} more than {radius:.2f} m')
+                           + (f' ({unseen} unknown cells)' if unseen else '')
                            for side, room, unseen in sides)
         if not free:
             self.error(f'No room to set the wall down on either side of the base (closest obstacle: {report})')

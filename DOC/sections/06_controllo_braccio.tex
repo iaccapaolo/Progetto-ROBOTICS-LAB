@@ -1,0 +1,351 @@
+\chapter{Controllo del braccio}
+\label{ch:braccio}
+
+Il braccio è controllato in coppia dal nodo \texttt{ros2\_kdl\_node}
+(classe \texttt{ArmControlNode}, \file{husky\_ur\_control/src/ros2\_kdl\_node.cpp}),
+derivato dall'omonimo nodo del pacchetto del corso \texttt{ros2\_kdl\_package}.
+Il nodo muove il punto di presa in linea retta verso una posa ricevuta da
+un'action, con inversione cinematica ad anello chiuso (CLIK) e dinamica inversa
+nello spazio dei giunti, e tiene ferma la posa quando non ha goal. I modelli
+sono nel capitolo~\ref{ch:matematica}; qui è descritto come il codice li usa.
+
+\section{Le classi KDL}
+\label{sec:classi-kdl}
+
+Il nodo usa le classi del corso, ridotte a ciò che il controllo legge.
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}lX@{}}
+\toprule
+\textbf{Classe o file} & \textbf{Contenuto} \\
+\midrule
+\texttt{KDLRobot} & catena tra due link dati per nome
+  (\fn{getChain}); in \fn{update}$(q, \dot q)$, con vettori Eigen: $M$,
+  $C\dot q$, $g$, posa e Jacobiano dell'end-effector nel frame base;
+  \fn{addEE}; \fn{setPayload}. I solutori (\texttt{ChainDynParam},
+  \texttt{ChainJntToJacSolver}, \texttt{ChainFkSolverPos\_recursive}) sono
+  tenuti in \texttt{unique\_ptr} \\
+\texttt{KDLController} & \fn{idCntr}: dinamica inversa nello spazio dei
+  giunti~\eqref{eq:m-idcntr} \\
+\texttt{KDLPlanner} & retta tra due punti e leggi orarie trapezoidale e
+  cubica (sezione~\ref{sec:m-leggi}) \\
+\file{utils.h} & \fn{skew}, \fn{pseudoinverse} (SVD con soglia $10^{-4}$),
+  \fn{computeOrientationError}, \fn{computeLinearError}, conversioni
+  KDL--Eigen \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Rispetto alle classi originali, \texttt{KDLRobot} ha un costruttore che estrae
+la catena tra \param{base\_link} e \param{tip\_link}: la radice dell'albero qui
+è la base del Husky, non il braccio, e i segmenti dell'albero sono in ordine
+alfabetico. I Jacobiani sono dimensionati sul numero di giunti della catena
+(l'originale li fissava a 7, i giunti dell'iiwa), e \fn{setPayload} aggiunge
+il carico all'ultimo segmento. Nella revisione finale sono state tolte le parti
+non usate dal controllo: traiettoria circolare, inversione cinematica numerica,
+limiti dei giunti, twist e derivata del Jacobiano, Jacobiano nel frame
+dell'utensile, e nel nodo i rami di comando in posizione e velocità e il moto
+automatico all'avvio. Meno codice da leggere e da calcolare a ogni passo, con
+le stesse uscite del modello (verificato sui valori di $M$, $C\dot q$, $g$,
+posa e Jacobiano); gli errori dei moti misurati dopo la revisione sono rimasti
+invariati.
+
+\section{Avvio del nodo}
+\label{sec:avvio-nodo}
+
+Il costruttore esegue, in ordine:
+\begin{enumerate}
+  \item legge i parametri e li controlla: \param{s\_type} deve essere
+        \texttt{trapezoidal} o \texttt{cubic}, \param{traj\_duration}
+        positiva, \param{acc\_duration} in $(0,\ T/2]$ con la legge
+        trapezoidale (la formula divide per $t_c^2 - T t_c$),
+        \param{trajectory\_len} positivo;
+  \item chiede \param{robot\_description} a \texttt{robot\_state\_publisher}
+        con un \texttt{SyncParametersClient}, come il nodo del corso, e
+        costruisce l'albero KDL;
+  \item controlla che la catena da \param{base\_link} a \param{tip\_link}
+        esista e che \param{joint\_names} abbia tanti nomi quanti sono i
+        giunti della catena, poi crea \texttt{KDLRobot};
+  \item si iscrive a \topic{/platform/joint\_states} e attende il primo
+        messaggio con brevi attese di 10~ms (la simulazione parte in pausa);
+  \item aggiunge l'end-effector identità (\fn{addEE}), quindi l'end-effector è
+        \texttt{arm\_grasp\_point}, aggiorna il modello sulla configurazione
+        misurata e crea \texttt{KDLController};
+  \item crea il subscriber dei goal \topic{/arm/goal\_pose}, il server
+        dell'action \topic{/arm/move\_arm}, il subscriber dello stato della
+        pinza \topic{/arm/gripper/state} e il publisher delle coppie
+        \topic{/arm\_effort\_controller/commands};
+  \item fissa il riferimento sulla configurazione misurata, con velocità e
+        accelerazione nulle, dichiara il moto concluso ($t = T$) e pubblica la
+        prima coppia.
+\end{enumerate}
+Ogni errore di configurazione lancia un'eccezione con il motivo; \fn{main} la
+raccoglie, la scrive con \texttt{RCLCPP\_FATAL} e termina con codice 1. Un
+parametro sbagliato ferma quindi il nodo all'avvio, con un messaggio chiaro,
+invece di produrre coppie insensate durante la missione.
+
+\section{Il passo di controllo}
+\label{sec:passo}
+
+Il controllo è eseguito nella callback degli stati dei giunti, un passo per
+ogni nuovo messaggio, e non con un timer: ogni coppia è calcolata su una misura
+nuova, al ritmo del \texttt{controller\_manager} (333~Hz). Un timer
+indipendente calcolerebbe a volte due coppie sulla stessa misura o ne
+salterebbe una, e al ritmo del timer del nodo del corso (100~ms) il controllo
+in coppia con questi guadagni non sarebbe stabile.
+
+\begin{figure}[htb]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  box/.style={draw, rounded corners, minimum width=2.1cm, minimum height=1.0cm,
+              align=center, font=\small},
+  arr/.style={-{Latex[length=2mm]}, thick},
+  lbl/.style={font=\scriptsize, align=center}]
+  \node[box, fill=green!8]  (pl)   at (0,0)    {legge oraria\\ e retta};
+  \node[box, fill=yellow!12] (clik) at (3.4,0) {CLIK\\ \eqref{eq:m-clik}};
+  \node[box, fill=yellow!12] (int) at (6.9,0) {integrazione\\ \eqref{eq:m-integra}};
+  \node[box, fill=blue!8]   (id)   at (10.4,0) {\fn{idCntr}\\ \eqref{eq:m-idcntr}};
+  \node[box, fill=orange!12] (arm) at (13.7,0) {braccio\\ (Gazebo)};
+  \node[box, fill=gray!10] (mod) at (6.9,-2.1) {\fn{KDLRobot::update}};
+  \draw[arr] (pl) -- node[lbl, above] {$p_d, \dot p_d$\\ $R_d, \omega_d$} (clik);
+  \draw[arr] (clik) -- node[lbl, above] {$\dot q_d$} (int);
+  \draw[arr] (int) -- node[lbl, above] {$q_d, \dot q_d$\\ $\ddot q_d$} (id);
+  \draw[arr] (id) -- node[lbl, above] {$\tau$} (arm);
+  \draw[arr] (arm.south) -- ++(0,-3.0) -| node[lbl, below, pos=0.25]
+    {$q, \dot q$ da \topic{/platform/joint\_states}} (mod.south);
+  \draw[arr] (mod.west) -| node[lbl, below, pos=0.3] {$T_e, J$} (clik.south);
+  \draw[arr] (mod.east) -| node[lbl, below, pos=0.3] {$M, C\dot q, g$} (id.south);
+\end{tikzpicture}
+\caption{Un passo di controllo. Posa e Jacobiano sono calcolati sulla
+configurazione misurata e servono sia alla CLIK sia alla dinamica inversa.}
+\label{fig:passo}
+\end{figure}
+
+\paragraph{Lettura dei giunti.} \topic{/platform/joint\_states} contiene anche
+le ruote, in un ordine qualsiasi: il nodo cerca ognuno dei
+\param{joint\_names} per nome. Se ne manca uno il messaggio è ignorato;
+se manca la posizione o la velocità di un giunto del braccio è ignorato con un
+avviso, scritto al più una volta ogni 2~s.
+
+\paragraph{Periodo dai timbri temporali.} Il periodo $\Delta t$ è la differenza
+tra il timbro temporale del messaggio e quello del precedente, in tempo simulato. Un messaggio
+con timbro temporale uguale o precedente non è una misura nuova e non produce un passo; un
+intervallo lungo (per esempio dopo una pausa) è limitato a cinque volte il
+periodo nominale $T/N$ (\param{traj\_duration} / \param{trajectory\_len}),
+così il riferimento non salta; senza timbro temporale vale il periodo nominale. Prima il
+passo era fisso, $T/N$: un messaggio in ritardo o perso faceva avanzare il
+riferimento più lentamente del tempo vero e scalava le velocità integrate in
+$q_d$. Con i timbri temporali il moto dura $T$ di tempo simulato qualunque sia il ritmo
+dei messaggi, e $N$ resta solo come periodo nominale.
+
+\paragraph{Sequenza del passo} (\fn{cmd\_publisher}):
+\begin{enumerate}
+  \item aggiorna il modello sulla configurazione misurata
+        (\fn{KDLRobot::update}) prima di calcolare il comando;
+  \item durante l'attesa iniziale pubblica solo le coppie che tengono il
+        riferimento, e si ferma qui;
+  \item avanza il tempo del moto, $t \leftarrow t + \Delta t$; se il goal
+        dell'action è in cancellazione, chiude il moto;
+  \item se $t < T$: calcola $s, \dot s, \ddot s$, il punto della retta,
+        $R_d$ e $\omega_d$, gli errori~\eqref{eq:m-errori}, la
+        CLIK~\eqref{eq:m-clik} e l'integrazione~\eqref{eq:m-integra};
+  \item altrimenti tiene l'ultimo $q_d$ con velocità e accelerazione nulle;
+  \item calcola le coppie con \fn{idCntr} e le pubblica (\fn{compute\_torques},
+        \fn{publish\_command}).
+\end{enumerate}
+A fine moto le coppie continuano a essere ricalcolate a ogni passo sulla
+misura nuova: il nodo del corso ripubblicava l'ultima coppia, fissa, che non
+compensa più la gravità se il braccio si sposta.
+
+\section{Attesa iniziale e posa di riposo}
+\label{sec:attesa}
+
+Il robot viene creato a 0{,}3~m dal suolo e a riposo sta a 0{,}132~m: all'avvio
+della simulazione cade di circa 17~cm. Nelle prove senza attesa la traiettoria
+partiva durante la caduta e l'urto con il pavimento portava l'errore a
+30--50~mm (sezione~\ref{sec:ris-braccio}). Per \param{start\_delay} = 2~s di tempo simulato dal
+primo passo il nodo tiene quindi il riferimento iniziale, sostenendo il braccio
+con \fn{idCntr}; un goal accettato in questo intervallo parte alla fine
+dell'attesa.
+
+Il nodo non ha una posa fissa: il riferimento iniziale è la configurazione
+misurata al primo messaggio, cioè quella di spawn, e il braccio resta dove è
+nato senza strattoni. Poi resta fermo finché non arriva un goal: il moto
+automatico all'avvio del nodo del corso (punto finale dai parametri) è stato
+tolto, perché nella missione ogni moto è chiesto dal coordinatore o dal nodo
+della presa.
+
+\section{Moto in linea retta}
+\label{sec:moto}
+
+All'arrivo di un goal accettato, \fn{start\_motion}:
+\begin{enumerate}
+  \item prende la posa attuale del punto di presa, $p_i$ e $R_i$, dal modello
+        aggiornato all'ultimo passo;
+  \item converte il quaternione del goal in $R_f$ e calcola asse $r$ e angolo
+        $\theta$ di $R_i^T R_f$ (sezione~\ref{sec:m-orient});
+  \item crea il planner da $p_i$ alla posizione del goal e azzera $t$.
+\end{enumerate}
+Il moto parte sempre dalla posa attuale, quindi il riferimento non salta al
+primo passo (il nodo del corso aggiungeva un offset di 10~cm al punto
+iniziale). A ogni passo, con la stessa legge oraria per posizione e
+orientamento:
+\begin{equation*}
+  p_d = p_i + s\,(p_f - p_i), \quad
+  R_d = R_i\,\mathrm{Rot}(r, s\theta), \quad
+  \dot q_d = J\pinv(q)
+  \begin{bmatrix} s'(p_f - p_i) + K_p e_p \\
+                  s'\theta R_i r + K_o e_o \end{bmatrix},
+\end{equation*}
+con $s' = \dot s$. Il moto dura sempre $T = 1$~s di tempo simulato, qualunque
+sia la distanza: i moti lunghi sono più veloci, e il tempo di accelerazione
+$t_c = 0{,}2$~s è scelto per restare entro le velocità dei giunti dell'UR5e
+nel moto più lungo della missione (sezione~\ref{sec:m-leggi}).
+
+\section{L'action \texttt{MoveArm}}
+\label{sec:movearm}
+
+L'interfaccia del braccio verso gli altri nodi è l'action
+\topic{/arm/move\_arm} (\file{husky\_ur\_interfaces/action/MoveArm.action}):
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}llX@{}}
+\toprule
+\textbf{Parte} & \textbf{Campo} & \textbf{Significato} \\
+\midrule
+goal & \texttt{pose} (\texttt{geometry\_msgs/Pose}) & posa del punto di
+  presa in \texttt{arm\_base\_link} \\
+feedback & \texttt{elapsed}, \texttt{position\_error} & tempo dall'inizio del
+  moto (s), errore di posizione attuale (m) \\
+risultato & \texttt{success}, \texttt{message}, \texttt{final\_error} & esito,
+  motivo, errore di posizione a fine moto (m) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Un'action e non un topic perché chi chiede il moto deve sapere quando è finito
+e con quale errore, e deve poterlo interrompere. Il server segue il tutorial
+di ROS~2 sulle action~\cite{ros2actions}; il goal è eseguito dal passo di
+controllo, senza un thread dedicato (sezione~\ref{sec:mis-action}).
+
+\paragraph{Accettazione.} \fn{handle\_goal} applica gli stessi controlli dei
+goal da topic (\fn{check\_goal}): il goal è rifiutato, con il motivo nel log,
+se il braccio si sta ancora muovendo ($t < T$) o se la posizione è a più di
+\param{max\_reach} = 0{,}80~m dall'origine di \texttt{arm\_base\_link}
+(sezione~\ref{sec:m-singolarita}). Rifiutare invece di accodare tiene semplice
+il comportamento: chi manda il goal aspetta il risultato del precedente.
+\fn{handle\_accepted} memorizza il goal e chiama \fn{start\_motion}.
+
+\paragraph{Feedback e risultato.} Durante il moto il feedback è pubblicato
+ogni 50 passi, circa 7~Hz con gli stati a 333~Hz: abbastanza per seguire il
+moto senza riempire la rete. Al primo passo con $t \ge T$ il goal termina con
+successo e \texttt{final\_error} pari all'ultimo errore di posizione.
+
+\paragraph{Cancellazione.} La richiesta è sempre accettata. Al passo
+successivo il nodo porta $t$ a $T$, termina il goal come cancellato
+(\texttt{success} falso, \texttt{message} ``Motion canceled'') e da quel passo
+tiene l'ultimo riferimento raggiunto, con velocità e accelerazione nulle: il
+braccio si ferma dove si trova invece di tornare indietro.
+\texttt{aruco\_grasp\_node} usa la cancellazione quando il coordinatore
+annulla un passo della presa.
+
+\paragraph{Goal da topic.} Il topic \topic{/arm/goal\_pose}
+(\texttt{geometry\_msgs/Pose}) accetta gli stessi goal con gli stessi
+controlli, senza feedback né risultato. Serve alle prove a mano da terminale.
+
+\section{Carico nel modello}
+\label{sec:carico}
+
+Con il muro agganciato il braccio reale porta 1~kg in più a 18~cm dalla pinza,
+che il modello KDL non conosce. La gravità calcolata è sbagliata e, soprattutto,
+l'inerzia degli ultimi giunti è sottostimata: per il polso~3 di un fattore
+circa 70, con una dinamica dell'errore lenta e poco smorzata
+(sezione~\ref{sec:m-errmod}). Senza il carico nel modello, in prova, il polso
+oscillava lentamente durante il trasporto (sezione~\ref{sec:ris-braccio}).
+
+\paragraph{Dati del carico.} Massa, baricentro e inerzia del muro non sono
+scritti né nel codice né nel YAML: la funzione \fn{payload\_from\_sdf} di
+\file{husky\_ur\_kdl.launch.py} legge \file{models/wall/model.sdf} con
+\texttt{xml.etree.ElementTree} (massa e inerzia dall'\texttt{<inertial>},
+baricentro dalla posa e dallo spessore della piastra) e li passa al nodo come
+\param{payload\_mass}, \param{payload\_com}, \param{payload\_inertia}
+(sezione~\ref{sec:launch}). Il dato del muro sta così in un solo posto, il
+modello; \file{wall\_plain} ha la stessa massa e la stessa piastra. Il
+baricentro è in $(0;\ 0;\ 0{,}18)$~m nel frame del punto di presa
+(sezione~\ref{sec:m-inerzia}).
+
+\paragraph{Aggiornamento del modello.} Il nodo ascolta
+\topic{/arm/gripper/state}, ripubblicato da \file{magnet\_gripper.py}
+(sezione~\ref{sec:vp-pinza}): su \texttt{attached} chiama \fn{setPayload} con
+il muro, \texttt{RigidBodyInertia}$(m, c, I_c)$ con massa, baricentro e
+inerzia diagonale ricevuti come parametri; su \texttt{detached} con l'inerzia
+nulla.
+\fn{setPayload} assegna all'ultimo segmento della catena l'inerzia originale,
+salvata nel costruttore, più quella del carico, così i carichi non si
+accumulano. Non serve ricreare i solutori: \texttt{ChainDynParam} tiene un
+riferimento alla catena e dal passo successivo $M$, $C\dot q$ e $g$
+includono il muro. Il modello segue lo stato del giunto in Gazebo, non il
+comando: se l'aggancio non avviene, il carico non viene aggiunto.
+
+Le ipotesi sono un oggetto noto, con la piastra centrata sopra il baricentro e
+la pinza allineata agli assi del muro, così che l'inerzia resti diagonale
+nel frame della pinza. Gli errori misurati con il carico nel modello sono
+nella sezione~\ref{sec:ris-braccio}.
+
+\section{Parametri}
+\label{sec:parametri-braccio}
+
+I parametri sono in \file{config/kdl\_param.yaml}, sezione
+\texttt{ros2\_kdl\_node}; \param{s\_type} e i dati del carico arrivano dal
+launch. I default nel codice (per esempio $T = 1{,}5$~s, $t_c = 0{,}5$~s,
+$N = 150$, $K_p = 5$, \param{tip\_link} = \texttt{arm\_tool0}) sono quelli del
+nodo del corso e valgono solo senza il file.
+
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{3.0cm}>{\raggedright\arraybackslash}p{2.6cm}>{\raggedright\arraybackslash}p{9.4cm}@{}}
+\toprule
+\textbf{Parametro} & \textbf{Valore} & \textbf{Significato e motivo} \\
+\midrule
+\endhead
+\param{traj\_duration} & 1{,}0~s & durata $T$ di ogni moto, in tempo
+  simulato \\
+\param{acc\_duration} & 0{,}20~s & $t_c$ della legge trapezoidale; un valore
+  più breve abbassa la velocità massima $1/(T - t_c)$ e tiene i giunti
+  sotto $\pi$~rad/s \\
+\param{trajectory\_len} & 333 & passi nominali di un moto: periodo del primo
+  passo e periodo massimo accettato ($5T/N$); gli stati arrivano a 333~Hz \\
+\param{s\_type} & \texttt{trapezoidal} & legge oraria, dall'argomento del
+  launch; \texttt{cubic} in alternativa \\
+\param{Kp}, \param{Ko} & 10~s$^{-1}$ & guadagni della CLIK su posizione e
+  orientamento: stessa costante di tempo, 0{,}1~s \\
+\param{Kp\_joint}, \param{Kd\_joint} & 100, 20 & guadagni di \fn{idCntr}:
+  $\omega_n = 10$~rad/s, $\zeta = 1$ \\
+\param{base\_link}, \param{tip\_link} & \texttt{arm\_base\_link},
+  \texttt{arm\_grasp\_point} & catena KDL: i goal sono pose della faccia della
+  pinza nel frame del braccio \\
+\param{joint\_names} & 6 giunti \texttt{arm\_*} & nell'ordine della catena e
+  di \texttt{arm\_effort\_controller} \\
+\param{start\_delay} & 2{,}0~s & attesa mentre il robot si assesta sul suolo \\
+\param{max\_reach} & 0{,}80~m & goal più lontani rifiutati: lontano dalla
+  singolarità di gomito \\
+\param{payload\_mass}, \param{payload\_com}, \param{payload\_inertia} &
+  1~kg, $(0, 0, 0{,}18)$~m, diagonale & dal modello del muro, letti dal launch \\
+\bottomrule
+\end{longtable}
+
+\section{Statistiche dell'errore}
+\label{sec:statistiche}
+
+Durante ogni moto il nodo accumula la norma dell'errore di posizione
+$\|e_p\|$ e di orientamento $\|e_o\|$: somma, massimo e ultimo valore. Al
+primo passo dopo la fine del moto scrive nel log
+\begin{lstlisting}
+Motion completed. Position error [mm]: mean ..., max ..., final ....
+Orientation error [mrad]: mean ..., max ..., final ...
+\end{lstlisting}
+L'errore è la distanza tra la posa desiderata dal planner e quella calcolata
+dal modello sulla configurazione misurata, cioè l'errore di inseguimento del
+riferimento cartesiano. Le statistiche si azzerano al primo passo di ogni moto,
+così ogni riga descrive un moto solo.
+
+Gli errori misurati nelle prove e nelle missioni sono nella
+sezione~\ref{sec:ris-braccio}.

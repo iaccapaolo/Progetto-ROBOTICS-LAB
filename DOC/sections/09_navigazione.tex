@@ -1,0 +1,685 @@
+\chapter{Navigazione}
+\label{ch:navigazione-base}
+
+La navigazione porta la base verso il goal finale, si accorge che il passaggio
+\`e chiuso da un muro rimovibile, ferma la base e la mette di fronte alla faccia
+del muro, alla distanza da cui il braccio pu\`o prenderlo. Il pacchetto
+\texttt{husky\_ur\_navigation} parte dal pacchetto del corso
+\texttt{ros2\_fra2mo} (launch, parametri, viste RViz) e aggiunge tre nodi:
+\file{scripts/blocked\_passage.py}, che naviga e riconosce il blocco;
+\file{src/laser\_align\_node.cpp}, che allinea la base con il lidar; e, per
+la mappa salvata, \file{scripts/explore\_arena.py}.
+
+\section{Due modi di navigare}
+\label{sec:nav-modi}
+
+\file{launch/husky\_navigation.launch.py} ha un argomento \param{use\_slam}
+che sceglie tra due configurazioni.
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{l>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\toprule
+ & \textbf{\texttt{use\_slam:=false}} (default) & \textbf{\texttt{use\_slam:=true}} \\
+\midrule
+Ambiente & noto, mappa salvata (\file{maps/arena.yaml}) & mai visto \\
+\texttt{map}~$\to$~\texttt{odom} & AMCL & \texttt{slam\_toolbox} (\file{husky\_slam.launch.py}) \\
+\topic{/map} & \texttt{map\_server} & la mappa che cresce \\
+Nav2 & \file{bringup\_launch.py} di \texttt{nav2\_bringup} & \file{navigation\_launch.py} (solo i server) \\
+Costmap & livello statico, ostacoli, inflazione & solo ostacoli e inflazione \\
+Blocco riconosciuto da & ostacolo fuori dalla mappa salvata & scansione e telecamera \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+In entrambi i casi il launch apre RViz (argomento \param{rviz}). L'argomento
+si chiama \param{use\_slam} e non \param{slam}: \file{bringup\_launch.py}
+dichiara gi\`a un argomento \param{slam}, valutato come booleano Python, e in
+Humble le configurazioni di un launch arrivano nei launch inclusi. Un nostro
+\texttt{slam:=false} faceva valutare a Nav2 l'espressione \texttt{not false},
+che fallisce. Lo SLAM \`e incluso in un \texttt{GroupAction} con ambito per la
+stessa ragione: il suo argomento \param{rviz} non deve arrivare al RViz della
+navigazione.
+
+\paragraph{Senza mappa.} Come in Basiri et al.~\cite{basiri2021}, le costmap
+contengono solo ci\`o che vede il lidar: i livelli statici sono spenti con
+\texttt{RewrittenYaml}, che riscrive il file dei parametri al lancio. La mappa
+di \texttt{slam\_toolbox} si aggiorna solo quando la base si muove; usata come
+livello statico conserverebbe il muro nel passaggio anche dopo la rimozione,
+fatta con la base ferma. Nella costmap globale il livello ostacoli segna fino a
+9{,}5~m e libera fino a 10~m, la portata del lidar, invece dei 2{,}5 e 3~m del
+file. Il planner pu\`o attraversare le celle sconosciute (\param{allow\_unknown}) e
+ripianifica man mano che le scopre. Il frame \texttt{map} nasce sulla posa
+della base alla prima scansione, quindi coincide con il mondo di Gazebo se lo
+SLAM parte insieme alla simulazione.
+
+\section{La mappa salvata}
+\label{sec:nav-mappa}
+
+\paragraph{Il launch.} \file{launch/explore.launch.py} produce la mappa
+dell'arena con un solo comando:
+\begin{enumerate}
+  \item avvia la simulazione dell'arena (\file{husky\_ur\_kdl.launch.py}, in un
+        gruppo con ambito), con il braccio fermo nella posa iniziale;
+  \item dopo \param{slam\_delay} secondi (15), quando il robot \`e nella
+        simulazione in moto, avvia \file{husky\_slam.launch.py}, che toglie
+        dalla simulazione tutti i muri rimovibili (servizio
+        \texttt{/world/arena/remove} di Gazebo, per ogni modello
+        \texttt{wall\_N}) e avvia \texttt{sync\_slam\_toolbox\_node}, e
+        \file{explore\_arena.py};
+  \item quando l'esplorazione termina con successo (codice di uscita 0),
+        esegue \texttt{map\_saver\_cli} con \param{save\_map\_timeout} di
+        10~s (quello di default \`e troppo breve in simulazione), e alla fine
+        chiude tutto (\texttt{Shutdown}). Se l'esplorazione fallisce non salva
+        nulla.
+\end{enumerate}
+I muri rimovibili non devono stare nella mappa statica: il planner li
+considererebbe sempre presenti, anche dopo la rimozione. La mappa viene
+scritta in \file{maps/arena.\{pgm,yaml\}} della cartella \emph{sorgente} del
+pacchetto (ricavata dal percorso di installazione), non in quella di
+installazione, dove andrebbe persa alla compilazione successiva.
+
+\paragraph{L'esploratore.} \file{explore\_arena.py} guida la base con la posa
+dello SLAM lungo un percorso fisso (parametro \param{path}): fino a $(6, 0)$,
+rotazione verso ovest, ritorno in $(0, 0)$, rotazione a imbardata 0. Per ogni
+posa ruota sul posto se il punto non \`e davanti ($|\alpha| > 0{,}3$~rad),
+avanza a 0{,}3~m/s al massimo fino a 10~cm dal punto e ruota all'imbardata
+richiesta entro 0{,}03~rad, a 0{,}25~rad/s al massimo: le rotazioni sono
+lente perché lo slittamento delle ruote in rotazione è la fonte principale di
+errore dell'odometria. Il percorso attraversa
+la porta, torna indietro perch\'e il lidar vede solo il semipiano anteriore, e
+finisce dove era partito: le scansioni finali chiudono il ciclo e correggono la
+deriva. All'inizio e alla fine la base resta ferma 5~s (pi\`u del
+\param{map\_update\_interval} di 2~s); dopo 300~s l'esplorazione fallisce. I
+comandi vanno sull'ingresso di Nav2 di \texttt{twist\_mux}: la tastiera pu\`o
+sempre intervenire.
+
+\paragraph{Parametri dello SLAM.} \file{config/slam.yaml} \`e il file del
+corso con frame e topic dell'Husky e tre modifiche, dovute al lidar di
+$180^\circ$ (il fra2mo del corso ne ha $360^\circ$), alle rotazioni skid steer
+che slittano e alle pareti lunghe e senza dettagli dell'arena. Con i valori
+del corso lo scan matching ruotava un'intera stanza di circa $25^\circ$ e
+produceva pareti doppie.
+\begin{center}\small
+\begin{tabularx}{\textwidth}{ll>{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Parametro} & \textbf{Corso $\to$ progetto} & \textbf{Effetto} \\
+\midrule
+\param{minimum\_travel\_distance} & 0{,}01 $\to$ 0{,}2~m & una scansione entra nel grafo dopo 20~cm o 0{,}2~rad di moto: \\
+\param{minimum\_travel\_heading} & 0{,}01 $\to$ 0{,}2~rad & meno nodi, ciascuno con pi\`u sovrapposizione con i vicini \\
+\param{ceres\_loss\_function} & \texttt{None} $\to$ \texttt{HuberLoss} & costo quadratico per residui piccoli e lineare oltre una soglia: un accoppiamento sbagliato non trascina il grafo \\
+\bottomrule
+\end{tabularx}
+\end{center}
+Il nodo sincrono elabora ogni scansione invece di saltarne quando resta
+indietro.
+
+\paragraph{Il risultato.} La mappa attuale ha $181 \times 80$ celle di 5~cm,
+con origine $(-1{,}07;\ -1{,}96)$~m. \`E allineata al mondo di Gazebo: misurate
+sulla mappa, le pareti sono ruotate di $-0{,}48^\circ$ e spostate di circa
+6~cm in $y$. La mappa precedente, fatta guidando a mano con la tastiera, era
+ruotata di $5{,}44^\circ$ e spostata di circa 0{,}3~m: un piccolo errore
+d'angolo nelle prime scansioni ruota tutta la mappa, e la posa iniziale di AMCL
+doveva compensarlo (imbardata 0{,}087~rad). Con l'esploratore, che parte da
+fermo, ruota lentamente e chiude il ciclo nel punto di partenza, la posa
+iniziale di AMCL \`e ora $(0, 0, 0)$.
+
+\section{Localizzazione con AMCL}
+\label{sec:nav-amcl}
+
+AMCL (localizzazione Monte Carlo adattiva) stima la posa con un filtro a
+particelle (modello nella sezione~\ref{sec:m-navigazione}). Pubblica \texttt{map}~$\to$~\texttt{odom}, la correzione
+che porta l'odometria sulla mappa. \file{config/navigation.yaml} contiene solo
+i parametri che Humble legge e che differiscono dai default:
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{ll>{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Parametro} & \textbf{Valore} & \textbf{Motivo} \\
+\midrule
+\param{scan\_topic} & \topic{/platform/scan} & lidar anteriore della base \\
+\param{laser\_max\_range} & 10{,}0~m & portata del lidar \\
+\param{min\_particles}, \param{max\_particles} & 50, 500 & ambiente piccolo e posa iniziale nota \\
+\param{sigma\_hit} & 0{,}9 & deviazione del modello della misura \\
+\param{update\_min\_d}, \param{update\_min\_a} & 0{,}2~m; 0{,}3~rad & moto minimo tra due aggiornamenti \\
+\param{transform\_tolerance} & 0{,}2~s & validit\`a della trasformata pubblicata \\
+\param{set\_initial\_pose}, \param{always\_reset\_initial\_pose} & \texttt{true} & la base parte sempre nell'origine \\
+\param{initial\_pose} & $(0, 0, 0)$ & mappa allineata al mondo \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Il navigatore aspetta Nav2 con \fn{waitUntilNav2Active} e
+\texttt{localizer='smoother\_server'}, come \file{reach\_goal.py} del corso: con
+\texttt{'amcl'} ripubblicherebbe la posa iniziale.
+
+\section{Costmap, planner e controller}
+\label{sec:nav-nav2}
+
+\paragraph{Costmap e impronta.} Entrambe le costmap usano l'impronta
+rettangolare dell'Husky, $0{,}99 \times 0{,}67$~m centrata in
+\texttt{base\_footprint}, con 3~cm di margine
+(\param{footprint\_padding}). Un cerchio che contenesse la base avrebbe raggio
+0{,}6~m e chiuderebbe una porta di 1{,}4~m; con il rettangolo il controllo di
+collisione \`e quello vero.
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{l>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\toprule
+ & \textbf{Locale} & \textbf{Globale} \\
+\midrule
+Frame & \texttt{odom}, finestra mobile $4 \times 4$~m & \texttt{map}, finestra mobile $24 \times 24$~m \\
+Risoluzione & 2~cm & 5~cm \\
+Aggiornamento / pubblicazione & 10 / 10~Hz & 5 / 2~Hz \\
+Livelli & statico, ostacoli, inflazione (statico spento senza mappa) & uguali, celle sconosciute tenute (\param{track\_unknown\_space}) \\
+Ostacoli dal lidar & segna fino a 2{,}5~m, libera fino a 3~m & idem; 9{,}5 e 10~m senza mappa \\
+Inflazione & raggio 0{,}55~m, \param{cost\_scaling\_factor} 1{,}0 & raggio 0{,}55~m, fattore 2{,}0 \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+La costmap globale \`e una finestra mobile centrata sul robot e non ha la
+dimensione della mappa: con lo SLAM la mappa contiene solo ci\`o che il lidar
+ha gi\`a visto, e un goal fuori dalla mappa verrebbe rifiutato dal planner
+(``The goal sent to the planner is off the global costmap''). Con la finestra
+il goal cade in celle sconosciute attraversabili, a patto che sia entro 12~m dalla
+base. Aggiornamento e pubblicazione sono pi\`u lenti di quelli locali per il
+costo di una finestra di $480 \times 480$ celle.
+
+\paragraph{Planner.} \texttt{NavfnPlanner} (Dijkstra, \param{use\_astar}
+falso) sulla costmap globale, con \param{tolerance} 0{,}2~m e
+\param{allow\_unknown}. Un planner a griglia basta: la base \`e un uniciclo e
+il controller segue il percorso girando sul posto quando serve.
+
+\paragraph{Controller: Regulated Pure Pursuit.} Il \texttt{controller\_server}
+a 10~Hz usa il controller \emph{Regulated Pure Pursuit}: insegue un punto del
+percorso (la ``carota'') a una distanza di lookahead e comanda la curvatura
+dell'arco che vi porta, $\kappa = 2\,y_c / \ell^2$ con $y_c$ lo scarto laterale
+del punto e $\ell$ la sua distanza. Rispetto al DWB, che campiona traiettorie e
+le valuta con molti critici, ha pochi parametri con un significato geometrico
+diretto, \`e pensato per robot differenziali e skid steer, ed \`e quello del
+pacchetto del corso. La parte ``regulated'' riduce la velocit\`a nelle curve
+strette e vicino agli ostacoli.
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{ll>{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Parametro} & \textbf{Valore} & \textbf{Motivo} \\
+\midrule
+\param{desired\_linear\_vel} & 1{,}0~m/s & velocit\`a massima dell'Husky (\texttt{clearpath\_control}) \\
+lookahead & 0{,}6--0{,}9~m; 0{,}6~s & proporzionale alla velocit\`a; a 1~m/s con 1{,}2~m la carota finiva oltre lo spigolo di una porta e la base tagliava la curva \\
+\param{regulated\_linear\_scaling\_min\_radius} & 1{,}2~m & $\ge v_{max}/\omega_{max} = 1{,}0/1{,}0$: sotto questo raggio $v$ scende in proporzione e la $\omega$ richiesta non supera il limite \\
+\param{regulated\_linear\_scaling\_min\_speed} & 0{,}25~m/s & velocit\`a minima in curva \\
+\param{cost\_scaling\_dist}, \param{cost\_scaling\_gain} & 1{,}0~m; 1{,}0 & rallenta entro 1~m dagli ostacoli \\
+\param{inflation\_cost\_scaling\_factor} & 1{,}0 & uguale alla costmap locale, da cui il controller ricostruisce la distanza dagli ostacoli \\
+\param{use\_collision\_detection} & \texttt{true}, 1~s & proietta il comando per 1~s e si ferma se l'impronta tocca una cella letale \\
+\param{use\_rotate\_to\_heading} & \texttt{true}, 0{,}785~rad & oltre $45^\circ$ dal percorso ruota sul posto \\
+\param{allow\_reversing} & \texttt{false} & il lidar vede solo davanti \\
+goal checker & 0{,}25~m; 0{,}2~rad & la precisione la d\`a l'allineamento con il lidar \\
+progress checker & 0{,}5~m in 10~s & altrimenti il controller fallisce \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Il controller legge la velocit\`a misurata da
+\topic{/platform/odom/filtered} (\param{odom\_topic}): limita le
+accelerazioni a partire da essa, e con un topic inesistente leggerebbe sempre
+zero. I valori vengono da prove a piena velocità nel mondo \texttt{office}:
+con lookahead fino a 1{,}2~m e senza riduzione in curva la base faceva curve
+larghe e si fermava vicino alle pareti (sezione~\ref{sec:ris-navigazione}).
+
+\paragraph{Manovre in \texttt{odom}.} Il \texttt{behavior\_server} esegue le
+manovre di recupero e quelle chieste dal coordinatore: \texttt{Spin},
+\texttt{BackUp}, \texttt{DriveOnHeading}, \texttt{Wait}, a 5~Hz, con velocit\`a
+di rotazione minima 0{,}2~rad/s. Il suo \param{global\_frame} \`e
+\texttt{odom}: una manovra misura quanto la base ha girato o percorso, e in
+\texttt{map} la correzione di AMCL o dello SLAM pu\`o saltare durante la
+manovra e falsarne la fine; \texttt{odom} \`e continuo.
+
+\paragraph{Velocity smoother.} L'ultimo filtro prima delle ruote: il
+controller pubblica su \topic{/cmd\_vel\_nav}, il \texttt{velocity\_smoother}
+limita velocit\`a ($\pm 1$~m/s, $\pm 1$~rad/s) e accelerazioni ($\pm 1$~m/s$^2$,
+$\pm 2$~rad/s$^2$) e pubblica su \topic{/cmd\_vel}. Con
+\param{scale\_velocities} vero, se una componente viene limitata le altre sono
+ridotte nella stessa proporzione: la curvatura $v/\omega$ resta quella voluta
+dal controller, invece di un arco pi\`u largo.
+
+\paragraph{Sorgenti dei comandi: \texttt{twist\_mux}.} La base riceve comandi
+da Nav2, dall'allineamento e, a mano, dalla tastiera. Ognuno pubblica sul suo
+topic e \texttt{twist\_mux}, avviato con la simulazione
+(\file{husky\_ur\_description/config/twist\_mux.yaml}), inoltra su
+\topic{/platform/cmd\_vel\_unstamped} il comando della sorgente con priorit\`a
+pi\`u alta tra quelle che hanno pubblicato negli ultimi 0{,}5~s.
+\label{sec:nav-twistmux}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{lll>{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Sorgente} & \textbf{Topic} & \textbf{Priorit\`a} & \textbf{Perch\'e} \\
+\midrule
+tastiera & \topic{/platform/cmd\_vel\_teleop} & 100 & una persona pu\`o riprendere la base in ogni momento, anche durante la missione \\
+allineamento & \topic{/platform/cmd\_vel\_align} & 50 & parte appena la navigazione \`e annullata: una manovra di Nav2 ancora in uscita non deve disturbarlo \\
+Nav2 & \topic{/cmd\_vel} & 10 & controller (attraverso lo smoother) e manovre; anche l'esploratore della mappa \\
+\bottomrule
+\end{tabularx}
+\end{center}
+Il timeout di 0{,}5~s \`e cinque periodi della sorgente pi\`u lenta (Nav2 a
+10--20~Hz, l'allineamento a 10~Hz, la frequenza della scansione): una sorgente
+che si blocca perde il controllo, e se nessuna pubblica il controller delle
+ruote ferma la base dopo il suo \param{cmd\_vel\_timeout}. Il nome
+\topic{/cmd\_vel} \`e fissato nel launch di \texttt{nav2\_bringup}, incluso
+cos\`i com'\`e, e diventa direttamente un ingresso di \texttt{twist\_mux}.
+
+\section{Riconoscimento del passaggio bloccato}
+\label{sec:nav-bloccato}
+
+\file{blocked\_passage.py} parte da \file{reach\_goal.py} del corso. La classe
+\texttt{BlockedPassageNavigator} eredita da \texttt{BasicNavigator} di
+\texttt{nav2\_simple\_commander}; il metodo \fn{navigate} manda il goal con
+\fn{goToPose} e a ogni ciclo legge il feedback di Nav2, finch\'e il goal non
+\`e raggiunto, fallito o il passaggio non risulta bloccato. Quando \`e bloccato
+annulla il goal (\fn{cancelTask}), che ferma la base, e aspetta il risultato
+dell'annullamento prima di proseguire: un goal mandato prima verrebbe
+annullato anche lui. Il parametro \param{obstacle\_check} sceglie il criterio;
+\file{mission.launch.py} lo imposta a \texttt{map} con la mappa salvata e a
+\texttt{camera} con lo SLAM.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners, align=center, font=\small, minimum height=8mm, text width=3.4cm},
+  dec/.style={draw, diamond, aspect=2.2, align=center, font=\small, inner sep=0pt, text width=2.0cm},
+  stop/.style={draw, rounded corners, align=center, font=\small, minimum height=8mm, fill=orange!15, text width=2.4cm},
+  arr/.style={-{Stealth}, thick},
+  lbl/.style={font=\scriptsize}]
+  \node[box, fill=blue!8] (nav) at (0, 0) {navigazione al goal\\(feedback di Nav2)};
+  \node[dec] (mode) at (0, -1.7) {criterio};
+  \node[dec] (rec1) at (-4.0, -3.6) {nuovo\\recupero?};
+  \node[box] (cancel1) at (-4.0, -5.4) {annulla il goal};
+  \node[box] (cost) at (-4.0, -6.9) {celle letali della costmap libere nella mappa};
+  \node[stop] (b1) at (-4.0, -8.6) {bloccato:\\baricentro};
+  \node[dec] (seg) at (2.5, -3.6) {segmento presso un muro visto?};
+  \node[dec] (rec2) at (2.5, -5.9) {nuovo\\recupero?};
+  \node[dec] (just) at (2.5, -8.2) {muro visto da $\le 10$~s?};
+  \node[stop] (b2) at (6.4, -3.6) {bloccato:\\segmento};
+  \node[stop] (b3) at (6.4, -8.2) {bloccato: segmento o telecamera};
+  \draw[arr] (nav) -- (mode);
+  \draw[arr] (mode.west) -| node[lbl, above, pos=0.3] {\texttt{map}} (rec1.north);
+  \draw[arr] (mode.east) -| node[lbl, above, pos=0.3] {\texttt{camera}} (seg.north);
+  \draw[arr] (rec1) -- node[lbl, right] {s\`i} (cancel1);
+  \draw[arr] (cancel1) -- (cost);
+  \draw[arr] (cost) -- node[lbl, right] {$\ge 3$ celle} (b1);
+  \draw[arr] (seg) -- node[lbl, above] {s\`i} (b2);
+  \draw[arr] (seg) -- node[lbl, right] {no} (rec2);
+  \draw[arr] (rec2) -- node[lbl, right] {s\`i} (just);
+  \draw[arr] (just) -- node[lbl, above] {s\`i} (b3);
+  \draw[arr] (rec1.west) -- (-6.6, -3.6) node[lbl, above, pos=0.5] {no} |- (nav.west);
+  \draw[thick] (rec2.east) -- node[lbl, above] {no} (8.6, -5.9);
+  \draw[thick] (just.south) -- node[lbl, right] {no} (2.5, -9.6) -- (8.6, -9.6);
+  \draw[arr] (8.6, -9.6) |- (nav.east);
+\end{tikzpicture}
+\caption{Decisione del passaggio bloccato in \fn{navigate}, secondo
+\param{obstacle\_check}: a sinistra con la mappa salvata, a destra senza
+mappa. Dopo ``bloccato'' il goal \`e annullato e
+la base \`e ferma.}
+\label{fig:nav-bloccato}
+\end{figure}
+
+\subsection{Con la mappa salvata}
+
+Quando il lidar vede il muro nella porta, la costmap globale lo segna e il
+planner non trova pi\`u un percorso, oppure il controller vede la collisione:
+Nav2 avvia un recupero, e il campo \texttt{number\_of\_recoveries} del feedback
+cresce. Il nodo annulla subito il goal, prima che Nav2 faccia ruotare e
+arretrare la base per tutti i tentativi, e solo dopo verifica la causa con
+\fn{check\_obstacle}: legge la costmap globale (\fn{getGlobalCostmap}) e tiene
+le celle letali (costo 254) che nella mappa salvata sono libere. Una cella \`e
+libera nella mappa se tutte le celle entro \param{map\_tolerance} (15~cm) sono
+libere (valore 0): le pareti mappate, letali anche nella costmap, cadono su celle
+occupate e vengono scartate. Il conteggio delle celle non libere in ogni
+finestra $(2k+1) \times (2k+1)$ si calcola su tutta la mappa con un'immagine
+integrale $S$ (somme cumulative), una volta per mappa:
+\begin{equation}
+  N(r, c) = S_{r_2 c_2} - S_{r_1 c_2} - S_{r_2 c_1} + S_{r_1 c_1},
+\end{equation}
+con $r_1, r_2, c_1, c_2$ i bordi della finestra. Si escludono anche le celle
+entro 0{,}5~m dai muri gi\`a posati dal braccio. Il primo recupero di Nav2 \`e
+proprio cancellare la costmap, quindi il nodo riprova fino a 10 volte ogni
+0{,}5~s, finch\'e il lidar non rimarca l'ostacolo e le celle sono almeno
+\param{min\_cells} (3); la posizione dell'ostacolo \`e il loro baricentro. Il
+controllo serve perch\'e un recupero pu\`o avere altre cause: senza celle nuove
+non c'\`e un ostacolo da rimuovere. Con pi\`u ostacoli nuovi in vista il
+baricentro cadrebbe tra di loro: i mondi con pi\`u muri usano il secondo
+criterio.
+
+\subsection{Senza mappa: scansione e telecamera}
+
+Senza mappa non c'\`e nulla con cui confrontare la costmap, e il muro va
+riconosciuto durante il moto, come nel rilevamento laser di Basiri et
+al.~\cite{basiri2021}. Il nodo combina due sensori:
+\begin{itemize}
+  \item i \textbf{segmenti della scansione} lunghi quanto la faccia del muro,
+        pubblicati da \texttt{laser\_align\_node} su \topic{/wall\_segments}
+        (centro e normale in \texttt{base\_footprint}, sezione~\ref{sec:nav-segmenti});
+  \item i \textbf{muri visti dalla telecamera} da lontano, pubblicati da
+        \texttt{wall\_detector\_node} su \topic{/wall\_detector/far}
+        (sezione~\ref{sec:vp-lontano}).
+\end{itemize}
+Il lidar da solo scambierebbe per il muro qualsiasi tratto di 40~cm; la
+telecamera da sola vede anche oggetti fuori dal percorso, e ne stima male
+l'imbardata se li vede in parte. Un segmento entro \param{match\_distance}
+(0{,}5~m) da un muro visto dalla telecamera, con il muro entro
+\param{wall\_range} (8~m) dalla base, \`e il muro: il passaggio \`e bloccato, e
+la posizione e la normale sono quelle del segmento, pi\`u precise. Il
+controllo gira per tutta la navigazione, cos\`i la base si ferma mentre ha
+ancora il muro davanti, prima che Nav2 fallisca e inizi i recuperi.
+
+Se Nav2 avvia comunque un recupero prima della conferma della scansione, basta
+un muro visto dalla telecamera negli ultimi \param{wall\_timeout} (10~s) entro
+8~m; posizione e normale si prendono da un segmento entro 0{,}5~m se c'\`e,
+altrimenti dalla telecamera.
+
+\paragraph{Muri ricordati.} I muri visti dalla telecamera sono ricordati nel
+frame \texttt{map}, ciascuno con posizione, imbardata e istante dell'ultima
+osservazione: restano validi mentre la base si muove o gira, anche quando
+escono dall'inquadratura. Un muro visto entro 0{,}5~m da uno ricordato \`e lo
+stesso muro e ne aggiorna la posa. I muri gi\`a posati dal braccio sono
+ricordati a parte: un muro visto entro 0{,}5~m da uno di essi viene ignorato,
+altrimenti la base tornerebbe a rimuovere il muro appena spostato. Dopo ogni
+rimozione (\fn{wall\_placed}) i muri ricordati vengono dimenticati e si
+scartano le immagini precedenti: mentre il braccio lavora la telecamera vede
+il passaggio da vicino, dove parti dell'edificio possono sembrare un muro. Gli
+altri muri vengono rivisti dalla posa di trasporto.
+
+\paragraph{Trasformazioni all'istante della misura.} Muri e segmenti vanno
+portati in \texttt{map} con la posa della base all'istante dell'immagine o
+della scansione. \texttt{slam\_toolbox} pubblica \texttt{map}~$\to$~\texttt{odom}
+con un ritardo, e cercare \texttt{map} a quell'istante richiederebbe di
+estrapolare nel futuro: il nodo usa \fn{lookup\_transform\_full} con
+\texttt{odom} come frame fisso (posa della base in \texttt{odom} all'istante
+della misura, correzione \texttt{map}~$\to$~\texttt{odom} all'ultimo istante
+disponibile). Le trasformazioni si fanno nel ciclo di \fn{navigate} e non nelle
+callback, che condividono il thread con il ricevitore di TF: un messaggio la cui
+odometria non \`e ancora arrivata viene riprovato al ciclo successivo.
+
+\subsection{Il punto davanti al muro}
+\label{sec:nav-avvicinamento}
+
+Senza mappa la base si ferma appena scansione e telecamera confermano il muro,
+anche a 8~m. Come in Basiri et al., l'allineamento con il lidar parte solo
+entro \param{align\_range} (2~m) dal muro; pi\`u lontano Nav2 porta prima la
+base su un punto lungo la normale del muro (\fn{approach\_pose}). Con $w$ la
+posizione del muro, $n$ la normale orientata verso il lato della base e $a$ la
+distanza:
+\begin{equation}
+  g = w + a\,n, \qquad \psi_g = \operatorname{atan2}(-n_y, -n_x),
+\end{equation}
+cio\`e la base rivolta verso il muro, che poi raggiunge la faccia andando
+dritta, come attraverso una porta. Ruotando sul posto gli spigoli della base
+descrivono un cerchio di 0{,}65~m di raggio: il punto \`e a
+\param{approach\_distance} (1{,}5~m) se nella mappa non ci sono celle occupate
+(valore $\ge 65$) entro \param{turn\_radius} (0{,}70~m), altrimenti pi\`u vicino,
+a passi di 5~cm, fino a \param{approach\_min\_distance} (1~m). Se nessun punto
+ha spazio, si sceglie quello con pi\`u spazio, con un avviso. Si legge
+\topic{/map} e non la costmap, che il recupero di Nav2 pu\`o aver appena
+svuotato, e solo il quadrato di mappa attorno al muro (\fn{map\_cells}): un
+ostacolo pi\`u lontano di $a + $\param{turn\_radius} dal muro non pu\`o cambiare
+la scelta.
+
+Prima dell'allineamento il nodo gira la base verso il muro con \texttt{Spin}
+(\fn{face}) se \`e a pi\`u di \param{face\_tolerance} (0{,}5~rad) dalla
+direzione della base: il lidar vede solo il semipiano anteriore, e un recupero
+pu\`o aver lasciato il muro alle spalle.
+
+\section{Allineamento con il lidar}
+\label{sec:nav-allineamento}
+
+\texttt{laser\_align\_node} porta la base davanti alla faccia del muro, a una
+distanza data dal centro della base, rivolta verso di essa. \`E lo schema di
+Basiri et al.~\cite{basiri2021} (Fig.~9): andare al punto davanti al mattone,
+poi ruotare fino a guardarlo di fronte. Con la base di fronte alla faccia il
+muro sta dritto davanti al braccio, e la sua imbardata in
+\texttt{arm\_base\_link} \`e circa zero. Il nodo segue lo schema dei nodi
+publisher/subscriber del pacchetto del corso \texttt{ros2\_package}: classe
+derivata da \texttt{rclcpp::Node}, tutto il lavoro nella callback della
+scansione (10~Hz), senza un thread per il goal (sezione~\ref{sec:mis-action}).
+
+\paragraph{L'action \texttt{AlignBase}.} Server \topic{/platform/align\_base}.
+Goal: la distanza \texttt{target\_distance} della faccia dal centro della base
+e, facoltativo, \texttt{wall\_hint}, un punto dove il muro \`e stato visto
+(\texttt{PointStamped}; con \texttt{frame\_id} vuoto il muro si cerca nel cono
+davanti alla base). Feedback: errore di posizione $e_p$ e di imbardata
+$e_\psi$ a ogni scansione. Risultato: esito, messaggio, distanza della faccia
+raggiunta, errore di imbardata. Un solo allineamento alla volta; senza goal il
+nodo non pubblica comandi, altrimenti fermerebbe la base guidata da Nav2.
+
+\paragraph{Distanza minima.} Ruotando sul posto gli spigoli dell'impronta
+($\pm 0{,}50 \times \pm 0{,}34$~m) descrivono un cerchio di raggio
+$\sqrt{0{,}50^2 + 0{,}34^2} \approx 0{,}60$~m (\param{min\_clearance}). La base
+pu\`o fermarsi fino a \param{tolerance\_distance} (15~cm) prima del punto e poi
+ruota, quindi il server rifiuta goal con distanza sotto
+$0{,}60 + 0{,}15 = 0{,}75$~m, il valore usato dalla missione. Durante
+l'allineamento, se la faccia scende sotto 0{,}60~m il goal fallisce
+(\texttt{too close to the wall}) e la base si ferma. In una prova con 0{,}70~m
+la base aveva spinto il muro fino a farlo cadere.
+
+\subsection{Segmenti della scansione}
+\label{sec:nav-segmenti}
+
+A ogni scansione, con o senza goal, il nodo calcola i punti nel frame della base
+($p_i = T_{bl}\,(r_i\cos\alpha_i,\ r_i\sin\alpha_i)$, con $T_{bl}$ la posa del
+lidar letta una volta da TF e $\alpha_i = \alpha_{min} + i\,\Delta\alpha$) e li
+divide in tratti, separati da raggi senza eco o da salti di pi\`u di
+\param{jump\_distance} (10~cm) tra punti consecutivi: la segmentazione a
+distanza di salto di \texttt{laser\_segmentation}.
+
+\paragraph{Spigoli.} Visto di lato, il muro d\`a un solo tratto a L: la faccia
+lunga e l'estremit\`a di 10~cm. Una retta sull'intera L ha la normale sbagliata
+e una lunghezza diversa da 0{,}40~m. Ogni tratto viene quindi diviso negli
+spigoli come nella fase di divisione del metodo \emph{split-and-merge}
+(\fn{split\_at\_corners}): con $a$ e $b$ gli estremi del tratto, la distanza di
+un punto dalla corda \`e
+\begin{equation}
+  d_i = \frac{\bigl|(b - a) \times (p_i - a)\bigr|}{\lVert b - a \rVert},
+\end{equation}
+e se la massima supera \param{corner\_distance} (3~cm) il tratto si divide in
+quel punto, che appartiene a entrambe le parti, e le parti si dividono allo
+stesso modo, ricorsivamente.
+
+\paragraph{Retta della faccia.} Ogni parte con almeno \param{min\_points} (5)
+punti viene stimata con i minimi quadrati totali (\fn{fit\_line}). Con $c$ il
+baricentro e le somme degli scarti
+$S_{xx} = \sum (x_i - c_x)^2$, $S_{yy} = \sum (y_i - c_y)^2$,
+$S_{xy} = \sum (x_i - c_x)(y_i - c_y)$, la retta per $c$ che rende minima la
+somma dei quadrati delle distanze \emph{perpendicolari} ha la direzione
+dell'autovettore principale della covarianza,
+\begin{equation}
+  \varphi = \tfrac12\,\operatorname{atan2}\bigl(2 S_{xy},\ S_{xx} - S_{yy}\bigr),
+  \qquad u = (\cos\varphi, \sin\varphi), \qquad n = (-\sin\varphi, \cos\varphi),
+\end{equation}
+con $n$ cambiata di segno se $n \cdot c < 0$, cos\`i che punti dalla base verso
+il muro. A differenza della regressione $y = mx + q$, che minimizza le distanze
+verticali, vale anche per una faccia perpendicolare all'asse $x$ della base,
+che \`e proprio la situazione finale. La lunghezza \`e l'estensione dei punti
+lungo $u$.
+
+Le facce lunghe $0{,}40 \pm 0{,}05$~m (\param{wall\_length},
+\param{length\_tolerance}) escono su \topic{/wall\_segments} come
+\texttt{PoseArray} in \texttt{base\_footprint}, con il timbro temporale della scansione:
+centro e asse $x$ lungo la normale. Le usano il riconoscimento del blocco e la
+verifica del sollevamento (sezione~\ref{sec:mis-presa}).
+
+\subsection{Il muro dell'allineamento}
+
+\paragraph{Seme.} Con un goal attivo il nodo cerca il muro partendo da un punto
+della scansione, il seme:
+\begin{itemize}
+  \item muro non ancora visto e nessun \texttt{wall\_hint}: il punto pi\`u vicino
+        nel cono di $\pm$\param{search\_angle} (0{,}5~rad) davanti alla base;
+  \item muro non ancora visto, con \texttt{wall\_hint}: il punto pi\`u vicino al
+        punto dato, entro \param{hint\_distance} (0{,}40~m). Il punto viene
+        portato e tenuto in \texttt{odom} all'accettazione del goal;
+  \item muro gi\`a visto: il punto pi\`u vicino al centro atteso del muro, entro
+        \param{track\_distance} (0{,}30~m). Cos\`i il nodo segue il muro mentre
+        la base gira, invece di saltare ai bordi della porta.
+\end{itemize}
+Dal seme il tratto cresce sui due lati fino a un salto di 10~cm o a
+\param{segment\_radius} (0{,}45~m) dal seme: i bordi della porta, che con il
+muro nel mezzo distano circa 0{,}5~m, restano fuori. Il tratto viene diviso
+negli spigoli e il muro \`e la parte pi\`u lunga con almeno 5 punti: visto di
+spigolo, la faccia lunga e non l'estremit\`a.
+
+\paragraph{Faccia vista in parte.} Se la faccia \`e pi\`u corta di 0{,}35~m
+(un'estremit\`a fuori dal campo del lidar o nascosta), il suo baricentro non \`e
+il centro del muro e la retta \`e tirata dall'estremit\`a. Se la faccia \`e
+gi\`a stata vista intera dall'accettazione del goal, il nodo usa allora il
+centro atteso e la normale dell'ultima faccia intera, salvata come imbardata in
+\texttt{odom}: il muro non si muove. \`E ci\`o che permette di allinearsi
+partendo di spigolo.
+
+\paragraph{Distanza di sicurezza.} La distanza va misurata dalla faccia, non dalla
+sua retta: vista di lato, la base pu\`o essere vicina al prolungamento della
+faccia ma lontana dal muro. Con $n$ la normale, $c$ il centro della faccia nel
+frame della base e $L = 0{,}40$~m,
+\begin{equation}
+  d = \sqrt{(n\cdot c)^2 + \max\bigl(|n \times c| - L/2,\ 0\bigr)^2} .
+\end{equation}
+
+\paragraph{Goal in \texttt{odom}.} Il lidar vede solo davanti a s\'e ed \`e
+0{,}53~m davanti al centro della base: con il muro vicino, mentre la base gira
+verso il punto goal il muro passa di fianco ed esce dal campo. Quando vede il
+muro, il nodo calcola il goal nel frame della base, sulla normale per il centro
+della faccia a distanza $d^*$ = \texttt{target\_distance} e con l'asse $x$
+lungo la normale, e lo salva in \texttt{odom} insieme al centro del muro. Con
+$T_{ob}$ la posa della base in \texttt{odom} da TF:
+\begin{equation}
+  T_{og} = T_{ob}\,\bigl(R_z(\angle n),\ c - d^*\,n\bigr), \qquad
+  T_{bg} = T_{ob}^{-1}\,T_{og},
+\end{equation}
+e la seconda, a ogni scansione, riporta il goal nel frame attuale della base:
+la sua origine $(g_x, g_y)$ \`e l'errore di posizione,
+$e_p = \sqrt{g_x^2 + g_y^2}$, e la sua imbardata \`e l'errore di imbardata
+$e_\psi \in (-\pi, \pi]$. Senza muro in vista la base prosegue verso il goal
+salvato con l'odometria; appena il muro torna visibile il goal si ricalcola
+dalla scansione, quindi la deriva dell'odometria conta solo nei tratti al buio.
+
+\subsection{La legge di controllo}
+
+Con $\operatorname{sat}_a(u) = \max(-a, \min(a, u))$, $K_v = 0{,}8$~s$^{-1}$,
+$K_w = 1{,}0$~s$^{-1}$, $v_{max} = 0{,}25$~m/s e $\omega_{max} = 0{,}3$~rad/s, il
+nodo ha tre fasi:
+\begin{enumerate}
+  \item \textbf{verso il punto} (fino a $e_p < 0{,}15$~m): con
+        $\alpha = \operatorname{atan2}(g_y, g_x)$, o l'angolo di $-g$ in
+        retromarcia se il punto \`e dietro la base,
+        \begin{equation}
+          \omega = \operatorname{sat}_{\omega_{max}}(K_w\,\alpha), \qquad
+          v = \pm\min(K_v\,e_p,\ v_{max})\cos\alpha,
+        \end{equation}
+        con $v = 0$ se $|\alpha| >$ \param{align\_angle} (0{,}5~rad). Il
+        fattore $\cos\alpha$ fa avanzare e ruotare insieme, invece di procedere
+        a scatti: all'inizio la base avanzava solo con $|\alpha| < 0{,}1$~rad, e
+        il punto, spostato di lato, la faceva fermare di continuo;
+  \item \textbf{rotazione} finch\'e $|e_\psi| >$ \param{tolerance\_angle}
+        (0{,}02~rad): $v = 0$, $\omega = \operatorname{sat}(K_w\,e_\psi)$;
+  \item \textbf{distanza}: di fronte al muro, finch\'e la distanza della faccia
+        $d_f = n\cdot c$ differisce da $d^*$ di pi\`u di
+        \param{tolerance\_normal} (2~cm),
+        $v = \operatorname{sat}(K_v\,(d_f - d^*))$,
+        $\omega = \operatorname{sat}(K_w\,e_\psi)$.
+\end{enumerate}
+Si torna alla prima fase solo se $e_p$ supera \param{reposition\_distance}
+(0{,}30~m): l'isteresi evita di alternare le fasi per pochi centimetri.
+Il goal riesce quando le tre condizioni valgono con il muro nella scansione
+attuale; il risultato riporta $d_f$ ed $e_\psi$.
+
+\paragraph{Perch\'e una tolleranza di 15~cm.} Vicino al punto l'angolo $\alpha$
+\`e mal condizionato: uno scarto laterale $\delta$ a distanza $e_p$ d\`a
+$\alpha \approx \delta/e_p$, che cresce senza limite per $e_p \to 0$. Un
+uniciclo non trasla di lato, e inseguire il punto fino in fondo chiede svolte
+sempre pi\`u grandi: con 5~cm di tolleranza la base ha girato di circa 1~rad
+rispetto alla normale e il muro \`e uscito dal campo del lidar. Con 15~cm la
+base passa prima alla rotazione, che riporta il muro al centro del campo.
+L'errore lungo la normale, invece, un uniciclo lo corregge andando dritto: \`e
+la terza fase, aggiunta perch\'e con la base fino a 15~cm pi\`u lontana il
+marker usciva dall'immagine della posa di osservazione. L'errore laterale
+residuo non conta per la presa, che misura il muro con la telecamera.
+
+\paragraph{Muro perso.} Se il muro non \`e mai stato visto dall'accettazione
+del goal, o non c'\`e pi\`u quando la base \`e arrivata e di fronte, il goal
+fallisce dopo \param{lost\_timeout} (2~s) con il motivo nel messaggio.
+L'annullamento \`e sempre accettato e viene eseguito alla scansione successiva:
+la base si ferma e il goal si chiude come annullato.
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{lll>{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Parametro} & \textbf{Valore} & \textbf{Unit\`a} & \textbf{Significato} \\
+\midrule
+\param{search\_angle} & 0{,}5 & rad & semiampiezza del cono di ricerca \\
+\param{jump\_distance} & 0{,}10 & m & salto che chiude un tratto \\
+\param{corner\_distance} & 0{,}03 & m & distanza dalla corda di uno spigolo \\
+\param{track\_distance}, \param{hint\_distance} & 0{,}30; 0{,}40 & m & raggio di ricerca del seme \\
+\param{segment\_radius} & 0{,}45 & m & punti del muro attorno al seme \\
+\param{wall\_length}, \param{length\_tolerance} & 0{,}40; 0{,}05 & m & faccia del muro \\
+\param{min\_points} & 5 & --- & punti per stimare una retta \\
+\param{k\_v}, \param{k\_w} & 0{,}8; 1{,}0 & 1/s & guadagni \\
+\param{max\_v}, \param{max\_w} & 0{,}25; 0{,}3 & m/s, rad/s & saturazioni (rotazioni lente: slittamento) \\
+\param{align\_angle} & 0{,}5 & rad & oltre questo errore solo rotazione \\
+\param{tolerance\_distance} & 0{,}15 & m & punto raggiunto \\
+\param{reposition\_distance} & 0{,}30 & m & ritorno alla prima fase \\
+\param{tolerance\_angle} & 0{,}02 & rad & base di fronte \\
+\param{tolerance\_normal} & 0{,}02 & m & distanza della faccia \\
+\param{min\_clearance} & 0{,}60 & m & raggio circoscritto dell'impronta \\
+\param{lost\_timeout} & 2{,}0 & s & muro non visto \\
+\param{odom\_frame}, \param{base\_frame} & \texttt{odom}, \texttt{base\_footprint} & --- & frame del goal e della base \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Le prove dell'allineamento, anche su scansioni sintetiche, sono nella
+sezione~\ref{sec:ris-allineamento}.
+
+\section{Il braccio durante la navigazione}
+\label{sec:nav-braccio}
+
+Il braccio non si muove da solo: all'avvio \texttt{ros2\_kdl\_node} tiene la
+posa misurata finch\'e non riceve un goal di \texttt{MoveArm}. La missione usa
+due pose con nome, definite in \file{config/mission.yaml} come posizione del
+punto di presa in \texttt{arm\_base\_link} e rollio, beccheggio, imbardata.
+
+\begin{itemize}
+  \item \textbf{Trasporto}, $(0{,}40;\ 0;\ 0{,}45)$~m, beccheggio
+        1{,}9208~rad $= \pi/2 + 0{,}35$: telecamera rivolta in avanti e
+        $20^\circ$ verso il basso, per vedere i muri da lontano, sull'asse della
+        base, quindi uguale per un deposito a sinistra o a destra. Con
+        $x = 0{,}25$~m il centro del polso cadeva quasi sull'asse della spalla
+        (singolarit\`a di spalla) e la CLIK divergeva tornando dal deposito;
+        con 0{,}40~m il valore singolare minimo del Jacobiano \`e 0{,}15
+        (calcolato con PyKDL). Il punto di presa sporge di 15~cm oltre
+        l'impronta di Nav2, ma a pi\`u di 0{,}7~m da terra.
+  \item \textbf{Osservazione}, $(0{,}62;\ 0;\ 0{,}40)$~m, pinza verso il basso
+        (beccheggio $\pi$): la telecamera guarda il muro dall'alto. Con la
+        faccia a 0{,}75~m dal centro della base il muro \`e a circa 0{,}55~m in
+        \texttt{arm\_base\_link}, e la telecamera \`e 7~cm dietro il punto di
+        presa: il punto di presa va 7~cm oltre, perch\'e la telecamera sia
+        sopra il muro. A 40~cm d'altezza l'immagine copre circa
+        $\pm 29 \times \pm 22$~cm sul muro, abbastanza per gli errori laterali
+        dell'allineamento. La posa \`e a 0{,}74~m dalla base del braccio, sotto
+        \param{max\_reach} (0{,}80~m).
+\end{itemize}
+
+Dal deposito il braccio torna al trasporto passando per l'osservazione: la
+retta diretta passa vicino alla singolarit\`a di spalla e richiederebbe ai
+giunti pi\`u di $\pi$~rad/s, il limite dell'UR5e.
+
+Lo sbalzo del braccio in posa di trasporto non è protetto dalla costmap, che
+usa l'impronta della sola base (capitolo~\ref{ch:limiti}).
+
+\section{Effetto dell'errore di AMCL sulla navigazione}
+\label{sec:nav-amcl-problema}
+
+Con la mappa salvata attuale AMCL sbaglia l'imbardata dopo le rotazioni sul
+posto di Nav2 (problema aperto, capitolo~\ref{ch:limiti}). L'errore ha effetto
+sulle fasi che usano il frame \texttt{map}: il goal di Nav2 e il
+riconoscimento del blocco, che può segnare ostacoli fuori posto dopo una
+manovra di recupero. L'allineamento lavora in \texttt{odom} e sulla scansione,
+e non ne risente; la navigazione con lo SLAM non usa AMCL.

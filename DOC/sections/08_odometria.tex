@@ -1,0 +1,184 @@
+\chapter{Odometria}
+\label{ch:odometria-base}
+
+L'odometria stima il moto della base dai sensori di bordo, in modo continuo ma
+con un errore che cresce nel tempo. \`E il frame \texttt{odom} della
+convenzione REP-105, \texttt{map}~$\to$~\texttt{odom}~$\to$~\texttt{base\_link}:
+\texttt{odom} \`e continuo e deriva, \texttt{map} \`e corretto ma pu\`o saltare
+(AMCL o SLAM, capitolo~\ref{ch:navigazione-base}), e ogni trasformata ha un solo
+editore. Su \texttt{odom} lavorano tutti i nodi che hanno bisogno di un moto
+continuo: le costmap locali, le manovre di Nav2, l'allineamento con il lidar.
+Nel progetto \texttt{odom}~$\to$~\texttt{base\_link} la pubblica un filtro di
+Kalman esteso che fonde le ruote con il giroscopio, come sull'Husky di
+Clearpath.
+
+\section{Odometria delle ruote}
+\label{sec:od-ruote}
+
+\paragraph{Modello.} L'Husky è uno skid steer: quattro ruote fisse,
+due per lato, comandate a coppie. Il \texttt{diff\_drive\_controller}
+(\texttt{platform\_velocity\_controller} in
+\file{husky\_ur\_description/config/controllers.yaml}) lo tratta come un
+uniciclo differenziale: dalle velocità delle ruote ricava $(v, \omega)$ con
+la~\eqref{eq:m-diff} e integra la posa con la~\eqref{eq:m-uniciclo}
+(sezione~\ref{sec:m-base}). Fa anche il passaggio inverso: dal comando
+$(v, \omega)$ ricava le velocità delle ruote, con lo stesso moltiplicatore $k$.
+
+\paragraph{Perch\'e sbaglia.} Un uniciclo vero ruota senza slittare; uno
+skid steer per ruotare deve far slittare di lato le ruote, che sono
+allineate con la base. La rotazione effettiva \`e quindi minore di quella che
+la differenza delle velocit\`a delle ruote farebbe con la carreggiata
+geometrica, ed \`e come se la carreggiata fosse pi\`u larga: il fattore $k$
+(\param{wheel\_separation\_multiplier}) la allarga. Lo slittamento dipende
+per\`o dalla velocit\`a, dal carico e dal pavimento, quindi nessun valore di
+$k$ \`e esatto in tutte le condizioni. L'errore residuo riguarda soprattutto
+l'imbardata, ed \`e l'errore che pesa di pi\`u: un errore d'angolo, integrato,
+sposta tutta la traiettoria successiva. Per questo le rotazioni sul posto
+nel progetto restano lente (0{,}3~rad/s nell'allineamento, 0{,}25~rad/s
+nell'esplorazione) e per questo nelle covarianze dell'odometria delle ruote la
+velocit\`a angolare ha varianza 0{,}01, dieci volte quella delle traslazioni
+(0{,}001), come in \texttt{clearpath\_control}.
+
+\paragraph{Taratura in simulazione.} Il valore di Clearpath, $k = 1{,}875$,
+\`e tarato sul robot vero. In Gazebo la base \`e stata fatta ruotare sul posto
+a 0{,}2~rad/s confrontando la rotazione dell'odometria con quella vera letta
+da Gazebo:
+\begin{center}\small
+\begin{tabular}{cc}
+\toprule
+$k$ & rotazione odometria / rotazione vera \\
+\midrule
+1{,}875 & 1{,}053 \\
+1{,}92 & 0{,}963 \\
+1{,}97 & 0{,}938 \\
+\bottomrule
+\end{tabular}
+\end{center}
+Interpolando tra i primi due valori il rapporto vale 1 per $k \approx 1{,}90$,
+il valore in \file{controllers.yaml}. La relazione non \`e lineare (da 1{,}92 a
+1{,}97 il rapporto cambia meno che da 1{,}875 a 1{,}92), segno che lo
+slittamento cambia con le velocit\`a delle ruote: il valore vale per quella
+velocit\`a di rotazione, e il resto lo deve correggere un altro sensore.
+
+\paragraph{Configurazione del controller.} Oltre a raggio, carreggiata e $k$:
+odometria pubblicata a 50~Hz su \topic{/platform/odom} con frame
+\texttt{odom}~$\to$~\texttt{base\_link}, ma senza trasformata
+(\param{enable\_odom\_tf}: \texttt{false}, come nel \file{control.yaml} di
+Clearpath), perch\'e la pubblica il filtro; comandi
+\texttt{geometry\_msgs/Twist} senza timbro temporale su
+\topic{/platform/cmd\_vel\_unstamped}, da \texttt{twist\_mux}; base fermata
+dopo 0{,}5~s senza comandi (\param{cmd\_vel\_timeout}); velocit\`a limitate a
+$\pm 1$~m/s e $\pm 1$~rad/s, i massimi dell'Husky.
+
+\section{Il filtro di Kalman esteso}
+\label{sec:od-ekf}
+
+\texttt{ekf\_node} di \texttt{robot\_localization} \`e avviato da
+\file{gazebo.launch.py} insieme alla simulazione, come
+\file{localization.launch.py} di Clearpath, con i parametri di
+\file{husky\_ur\_description/config/localization.yaml} e l'uscita rimappata su
+\topic{/platform/odom/filtered}. Pubblica anche la trasformata
+\texttt{odom}~$\to$~\texttt{base\_link} a 50~Hz. \`E il filtro
+\emph{locale} (\param{world\_frame}: \texttt{odom}): non riceve misure assolute
+e d\`a una stima continua. La correzione assoluta resta compito di AMCL o
+dello SLAM, che pubblicano \texttt{map}~$\to$~\texttt{odom}; i nodi che usano
+\texttt{odom} leggono TF e non sanno chi la pubblica.
+
+\paragraph{Il filtro.} Lo stato contiene posa, velocit\`a e accelerazioni; con
+\param{two\_d\_mode} restano $x$, $y$, $\psi$ e le loro derivate, e $z$, rollio
+e beccheggio sono fissati a zero, perch\'e il pavimento \`e piano. La
+predizione usa un modello cinematico a velocità costante,
+$\hat x^- = f(\hat x)$, $P^- = F P F^T + Q$, con $F$ lo Jacobiano di $f$ e $Q$
+il rumore di processo; per la posa, con le velocità $v_x$, $v_y$ nel frame
+della base,
+\begin{equation}
+  x_{k+1} = x_k + (v_x\cos\psi_k - v_y\sin\psi_k)\,\Delta t, \quad
+  y_{k+1} = y_k + (v_x\sin\psi_k + v_y\cos\psi_k)\,\Delta t, \quad
+  \psi_{k+1} = \psi_k + \omega\,\Delta t .
+\end{equation} Ogni misura $z$ con covarianza $R$ corregge la stima:
+\begin{equation}
+  K = P^- H^T (H P^- H^T + R)^{-1}, \qquad
+  \hat x = \hat x^- + K (z - H \hat x^-), \qquad
+  P = (I - K H)\, P^- ,
+\end{equation}
+dove $H$ seleziona le grandezze misurate, cio\`e le voci \texttt{true} di
+\param{odom0\_config} e \param{imu0\_config}. Con $R$ piccola rispetto a
+$H P^- H^T$ il guadagno \`e grande e la stima segue la misura.
+
+\paragraph{Che cosa si fonde e perch\'e.} Il file parte da quello di
+\texttt{clearpath\_control} per l'A200 (EKF 2D in \texttt{odom} a 50~Hz), con
+l'IMU aggiunta come la aggiunge il generatore di Clearpath e una differenza
+motivata sulle ruote.
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{l>{\raggedright\arraybackslash}p{2.3cm}>{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Sorgente} & \textbf{Grandezze} & \textbf{Perch\'e} \\
+\midrule
+ruote, \topic{/platform/odom} & $v_x$, $v_y$, $\omega_z$ &
+  solo velocit\`a: l'imbardata integrata dalle ruote deriva con lo
+  slittamento e tirerebbe contro il giroscopio (Clearpath la fonde perch\'e
+  l'A200 di serie ha solo le ruote). $v_y$, sempre nulla, \`e il vincolo
+  non olonomo usato come misura: la base non si sposta di lato \\
+IMU, \topic{/platform/imu} & $\omega_z$ &
+  come fa Clearpath per le IMU dei suoi robot: l'orientamento assoluto di
+  un'IMU vera dipende dal magnetometro, disturbato vicino ai motori, e le
+  accelerazioni, rumorose, andrebbero integrate due volte \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Le misure sono assolute (\param{odom0\_differential} e
+\param{imu0\_differential} falsi): sono velocit\`a, non pose, e non si
+accumulano. \param{imu0\_remove\_gravitational\_acceleration} \`e attivo ma
+non ha effetto, perch\'e le accelerazioni non sono fuse.
+
+\paragraph{I pesi.} La $\omega_z$ delle ruote ha varianza 0{,}01. Il bridge non
+riempie le covarianze dell'IMU (il messaggio di Gazebo non le ha), e
+\texttt{robot\_localization} sostituisce le varianze nulle con un valore minimo
+($10^{-9}$) per non rendere singolare l'inversione nel guadagno; la varianza vera
+del rumore simulato sarebbe $(2\cdot 10^{-4})^2 = 4\cdot 10^{-8}$~rad$^2$/s$^2$.
+In entrambi i casi il giroscopio pesa migliaia di volte pi\`u delle ruote, e la
+velocit\`a angolare stimata \`e in pratica quella del giroscopio; le ruote danno
+la velocit\`a in avanti. Sul robot vero il driver dell'IMU pubblica le sue
+covarianze, e il bilanciamento verrebbe dai dati.
+
+\section{IMU e verit\`a di Gazebo}
+
+\begin{itemize}
+  \item \textbf{IMU}: sensore \texttt{imu} di Gazebo su \texttt{imu\_link},
+        10~cm sopra \texttt{base\_link} sulla verticale del centro della base e
+        con gli stessi assi (struttura della macro \texttt{microstrain\_imu} di
+        \texttt{clearpath\_sensors\_description}), a 100~Hz, con il rumore
+        gaussiano dell'esempio IMU di Gazebo: $2\cdot10^{-4}$~rad/s sul
+        giroscopio, $1{,}7\cdot10^{-2}$~m/s$^2$ sull'accelerometro. Il giroscopio
+        misura la stessa velocit\`a angolare in ogni punto del corpo rigido; al
+        centro, sull'asse delle rotazioni sul posto, l'accelerometro non misura
+        nemmeno la centripeta.
+  \item \textbf{Verit\`a}: il sistema \texttt{OdometryPublisher} di Gazebo
+        pubblica la posa vera della base su \topic{/platform/ground\_truth}
+        (frame \texttt{world}, fuori da TF), a 50~Hz. Serve solo a misurare gli
+        errori e alla pinza simulata (sezione~\ref{sec:vp-pinza}), mai alla
+        navigazione.
+\end{itemize}
+
+\section{Chi usa l'odometria}
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{l>{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Nodo} & \textbf{Come} \\
+\midrule
+\texttt{bt\_navigator}, \texttt{controller\_server} & velocit\`a misurata da \topic{/platform/odom/filtered} (\param{odom\_topic}); il Regulated Pure Pursuit limita le accelerazioni a partire da essa \\
+AMCL, \texttt{slam\_toolbox} & trasformata \texttt{odom}~$\to$~\texttt{base\_footprint} come previsione del moto tra due scansioni \\
+\texttt{behavior\_server} & manovre (\texttt{Spin}, \texttt{BackUp}) nel frame \texttt{odom} \\
+costmap locale & finestra mobile nel frame \texttt{odom} \\
+\texttt{laser\_align\_node} & goal dell'allineamento salvato in \texttt{odom}, seguito anche con il muro fuori vista \\
+\file{blocked\_passage.py} & muri e segmenti portati in \texttt{map} attraverso \texttt{odom}, all'istante della misura \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Le prove dell'odometria (frequenze, imbardata del filtro confrontata con la
+verità di Gazebo) sono nella sezione~\ref{sec:ris-odometria}; i limiti del
+filtro e del giroscopio simulato nel capitolo~\ref{ch:limiti}.

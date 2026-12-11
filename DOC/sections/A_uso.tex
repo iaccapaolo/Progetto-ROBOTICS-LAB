@@ -1,0 +1,231 @@
+\chapter{Uso}
+\label{app:uso}
+
+Comandi per compilare e avviare il progetto. Gli argomenti dei launch sono
+quelli dichiarati nei file attuali, con i loro valori di default.
+
+\section{Container e compilazione}
+
+Il repository deve trovarsi nella home dell'utente: lo script di avvio del
+corso monta la cartella \file{src/} a partire da \texttt{\$HOME}. Sull'host:
+\begin{lstlisting}[language=bash]
+chmod +x start.sh connect.sh docker_scripts/*.sh
+./start.sh       # immagine rl_project_img (creata se manca), container rl_project_cont
+./connect.sh     # altro terminale nello stesso container
+\end{lstlisting}
+\file{start.sh} crea l'immagine solo la prima volta, avvia il container con
+\file{src/} montata come \file{/home/user/ros2\_ws/src} e compila il workspace
+con \texttt{colcon build --symlink-install}. Se il container \`e gi\`a in
+esecuzione si comporta come \file{connect.sh}. Per ricompilare dentro il
+container:
+\begin{lstlisting}[language=bash]
+cd ~/ros2_ws && colcon build --symlink-install && source install/setup.bash
+# un solo pacchetto; tipo di compilazione di default: Release
+colcon build --symlink-install --packages-select husky_ur_control
+colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Debug
+\end{lstlisting}
+
+\section{Missione completa}
+\label{sec:uso-missione}
+
+\file{husky\_ur\_navigation/launch/mission.launch.py} avvia simulazione,
+controllo del braccio, visione, nodo di presa e, dopo \param{nav\_delay}
+secondi, navigazione, allineamento e coordinatore.
+
+\begin{center}\small
+\begin{tabular}{lll}
+\toprule
+Argomento & Default & Significato \\
+\midrule
+\param{world} & \texttt{arena} & \texttt{arena}, \texttt{office}, \texttt{office\_test}, \texttt{warehouse}, \texttt{wall}, \texttt{wall\_plain} \\
+\param{use\_slam} & \texttt{false} & \texttt{true}: SLAM e Nav2, senza mappa; \texttt{false}: mappa salvata e AMCL \\
+\param{wall\_detection} & \texttt{aruco} & sorgente della posa del muro: \texttt{aruco} o \texttt{depth} \\
+\param{goal\_x}, \param{goal\_y} & \texttt{6.0}, \texttt{0.0} & goal finale nel frame \texttt{map} (m) \\
+\param{goal\_yaw} & \texttt{0.0} & imbardata del goal finale (rad) \\
+\param{rviz} & \texttt{true} & avvia RViz \\
+\param{mission} & \texttt{true} & \texttt{false}: tutti i nodi tranne il coordinatore \\
+\param{nav\_delay} & \texttt{15.0} & secondi tra la simulazione e la navigazione \\
+\param{remove\_wall} & \texttt{false} & con \param{use\_slam}: toglie i muri (prova della sola navigazione) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Con \texttt{use\_slam:=false} la mappa \`e sempre quella dell'arena
+(capitolo~\ref{ch:limiti}); i mondi \texttt{office} e \texttt{warehouse}
+hanno muri senza marker e richiedono \texttt{wall\_detection:=depth}.
+\begin{lstlisting}[language=bash]
+# arena, mappa salvata, marker ArUco
+ros2 launch husky_ur_navigation mission.launch.py
+# arena senza mappa, muro dalla profondita'
+ros2 launch husky_ur_navigation mission.launch.py use_slam:=true wall_detection:=depth
+# mondi mai mappati
+ros2 launch husky_ur_navigation mission.launch.py world:=office use_slam:=true \
+  wall_detection:=depth goal_x:=7.0 goal_y:=0.0
+ros2 launch husky_ur_navigation mission.launch.py world:=warehouse use_slam:=true \
+  wall_detection:=depth goal_x:=10.3 goal_y:=0.0
+# tutti i nodi, passi a mano, senza RViz
+ros2 launch husky_ur_navigation mission.launch.py mission:=false rviz:=false
+# sola navigazione senza muri, goal da RViz o da riga di comando
+ros2 launch husky_ur_navigation mission.launch.py world:=office use_slam:=true \
+  remove_wall:=true mission:=false
+ros2 action send_goal /navigate_to_pose nav2_msgs/action/NavigateToPose \
+  "{pose: {header: {frame_id: map}, pose: {position: {x: 7.0, y: 0.0}, orientation: {w: 1.0}}}}"
+\end{lstlisting}
+Con \texttt{world:=office\_test} il mondo \texttt{office} contiene in pi\`u un
+blocco grigio con la forma del muro, che il robot deve ignorare.
+
+\section{Simulazione con il braccio}
+
+\file{husky\_ur\_control/launch/husky\_ur\_kdl.launch.py} avvia la simulazione
+(\file{gazebo.launch.py}), \texttt{ros2\_kdl\_node}, \texttt{aruco\_ros},
+\texttt{wall\_detector\_node} e \texttt{aruco\_grasp\_node}. Argomenti propri:
+\param{s\_type} (\texttt{trapezoidal} o \texttt{cubic}),
+\param{wall\_detection} (\texttt{aruco} o \texttt{depth}),
+\param{params\_file} (default \file{config/kdl\_param.yaml}); da
+\file{gazebo.launch.py} arrivano \param{world} (default \texttt{arena}) e
+\param{gz\_args}.
+\begin{lstlisting}[language=bash]
+ros2 launch husky_ur_control husky_ur_kdl.launch.py world:=wall
+ros2 launch husky_ur_control husky_ur_kdl.launch.py world:=wall s_type:=cubic
+ros2 launch husky_ur_control husky_ur_kdl.launch.py world:=wall_plain wall_detection:=depth
+\end{lstlisting}
+Il braccio tiene la posa misurata (\texttt{Holding the home pose}) finch\'e
+non riceve un goal. Posa di osservazione, 40~cm sopra il muro, con il punto di
+presa rivolto in basso:
+\begin{lstlisting}[language=bash]
+ros2 action send_goal --feedback /arm/move_arm husky_ur_interfaces/action/MoveArm \
+  "{pose: {position: {x: 0.62, y: 0.0, z: 0.40}, orientation: {x: 0.0, y: 1.0, z: 0.0, w: 0.0}}}"
+# lo stesso goal senza risultato, sul topic
+ros2 topic pub --once /arm/goal_pose geometry_msgs/msg/Pose \
+  "{position: {x: 0.62, y: 0.0, z: 0.40}, orientation: {x: 0.0, y: 1.0, z: 0.0, w: 0.0}}"
+\end{lstlisting}
+Il terminale del launch stampa \texttt{Motion started} e, a fine moto,
+\texttt{Motion completed} con media, massimo e valore finale degli errori; un
+goal oltre \param{max\_reach} o mandato durante un moto viene rifiutato e il
+motivo \`e nel log del nodo. Poi la presa, un passo alla volta:
+\begin{lstlisting}[language=bash]
+C="ros2 action send_goal /arm/grasp_step husky_ur_interfaces/action/GraspStep"
+$C "{command: approach}"              # 30 cm sopra il muro, allineato
+$C "{command: grasp}"                 # ricontrollo della posa, discesa sulla piastra
+$C "{command: attach}"                # solo con la pinza sulla piastra
+$C "{command: lift}"
+$C "{command: place, side: left}"     # deposito a sinistra (default) o right
+$C "{command: lower}"
+$C "{command: release}"               # sgancio, poi risalita
+\end{lstlisting}
+Ogni comando termina con \texttt{SUCCEEDED} o con il motivo del fallimento
+(\texttt{message}). Comandi utili per controllare:
+\begin{lstlisting}[language=bash]
+ros2 run rqt_image_view rqt_image_view /aruco_single/result
+ros2 topic echo /aruco_single/pose          # posa del marker in arm_base_link
+ros2 topic echo /wall_detector/pose         # posa del muro dalla profondita'
+ros2 topic echo /arm/gripper/state          # attached / detached
+ros2 run tf2_ros tf2_echo arm_base_link arm_grasp_point
+ros2 control list_controllers
+\end{lstlisting}
+
+\section{Navigazione}
+
+\file{husky\_navigation.launch.py} va avviato con la simulazione gi\`a in
+esecuzione. Argomenti: \param{use\_slam} (\texttt{false}), \param{map}
+(\file{maps/arena.yaml}), \param{params\_file} (\file{config/navigation.yaml}),
+\param{use\_sim\_time} (\texttt{true}), \param{world} (\texttt{arena}),
+\param{remove\_wall} (\texttt{false}), \param{rviz} (\texttt{true}).
+Navigazione, passaggio bloccato e allineamento a mano:
+\begin{lstlisting}[language=bash]
+ros2 launch husky_ur_control husky_ur_kdl.launch.py          # terminale 1
+ros2 launch husky_ur_navigation husky_navigation.launch.py   # terminale 2
+ros2 run husky_ur_navigation laser_align_node --ros-args -p use_sim_time:=true \
+  -r cmd_vel:=/platform/cmd_vel_align -r scan:=/platform/scan
+ros2 run husky_ur_navigation blocked_passage.py --ros-args \
+  -p use_sim_time:=true -p goal_x:=6.0 -p goal_y:=0.0
+# dopo "passage blocked": base davanti al muro, faccia a 0.75 m
+ros2 action send_goal --feedback /platform/align_base \
+  husky_ur_interfaces/action/AlignBase "{target_distance: 0.75}"
+\end{lstlisting}
+Il goal di \texttt{AlignBase} deve essere almeno 0{,}75~m
+(\param{min\_clearance} + \param{tolerance\_distance}); il campo
+\texttt{wall\_hint}, vuoto, fa cercare il muro nel cono davanti alla base.
+Dopo l'allineamento si continua con la posa di osservazione e la presa della
+sezione precedente. Per togliere un muro a mano:
+\begin{lstlisting}[language=bash]
+ign service -s /world/arena/remove --reqtype ignition.msgs.Entity \
+  --reptype ignition.msgs.Boolean --timeout 3000 --req 'name: "wall_1" type: MODEL'
+\end{lstlisting}
+
+\section{Mappa}
+
+\paragraph{Automatica.} \file{explore.launch.py} avvia la simulazione
+dell'arena, dopo \param{slam\_delay} secondi SLAM (che toglie i muri rimovibili)
+e \file{explore\_arena.py}, che guida la base su un percorso fisso; a percorso
+completato salva la mappa e chiude il launch.
+\begin{lstlisting}[language=bash]
+ros2 launch husky_ur_navigation explore.launch.py
+ros2 launch husky_ur_navigation explore.launch.py rviz:=false slam_delay:=20.0
+# poi, per installare la mappa nuova
+cd ~/ros2_ws && colcon build --symlink-install --packages-select husky_ur_navigation
+\end{lstlisting}
+Il default di \param{map} \`e \file{src/husky\_ur\_navigation/maps/arena}
+(senza estensione) nella cartella dei sorgenti, che viene sovrascritta.
+
+\paragraph{A mano.} \file{husky\_slam.launch.py} (argomenti
+\param{slam\_params\_file}, \param{use\_sim\_time}, \param{world},
+\param{remove\_wall} con default \texttt{true}, \param{rviz}), con la
+simulazione appena avviata: la mappa nasce sulla posa corrente
+dell'odometria, quindi SLAM e simulazione vanno riavviati insieme.
+\begin{lstlisting}[language=bash]
+ros2 launch husky_ur_control husky_ur_kdl.launch.py                 # terminale 1
+ros2 launch husky_ur_navigation husky_slam.launch.py                # terminale 2
+ros2 run teleop_twist_keyboard teleop_twist_keyboard \
+  --ros-args -r cmd_vel:=/platform/cmd_vel_teleop                   # terminale 3
+cd ~/ros2_ws/src/husky_ur_navigation/maps && ros2 run nav2_map_server \
+  map_saver_cli -f arena --ros-args -p save_map_timeout:=10.0 -p use_sim_time:=true
+\end{lstlisting}
+La tastiera ha la priorit\`a pi\`u alta in \texttt{twist\_mux}: si pu\`o
+prendere il controllo della base anche durante una missione.
+
+\section{Senza grafica}
+
+Gazebo senza GUI si ottiene ridando \param{gz\_args} con \texttt{-s} e il
+percorso del mondo; \param{world} va dato comunque, perch\'e da esso
+\file{gazebo.launch.py} ricava i muri e i giunti della pinza. Senza
+\texttt{-r}: la simulazione parte in pausa e la avvia
+\file{start\_simulation.py}.
+\begin{lstlisting}[language=bash]
+W=$(ros2 pkg prefix husky_ur_description)/share/husky_ur_description/worlds
+ros2 launch husky_ur_control husky_ur_kdl.launch.py world:=wall \
+  gz_args:="-s -v 1 $W/wall.sdf"
+ros2 launch husky_ur_navigation mission.launch.py world:=warehouse use_slam:=true \
+  wall_detection:=depth goal_x:=10.3 rviz:=false gz_args:="-s -v 1 $W/warehouse.sdf"
+\end{lstlisting}
+Per salvare il log e leggere gli errori dei moti:
+\texttt{ros2 launch \dots{} 2>\&1 | tee /tmp/run.log} e poi
+\texttt{grep "Motion completed" /tmp/run.log}.
+
+\section{Topic e action principali}
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{5.6cm}p{9.4cm}}
+\toprule
+\textbf{Nome} & \textbf{Contenuto} \\
+\midrule
+\endhead
+\topic{/platform/cmd\_vel\_unstamped} & comando della base, uscita di \texttt{twist\_mux} \\
+\topic{/cmd\_vel}, \topic{/platform/cmd\_vel\_align}, \topic{/platform/cmd\_vel\_teleop} &
+ingressi di \texttt{twist\_mux}: Nav2 (priorit\`a 10), allineamento (50), tastiera (100) \\
+\topic{/platform/odom}, \topic{/platform/odom/filtered} & odometria delle ruote e dell'EKF \\
+\topic{/platform/imu}, \topic{/platform/scan} & IMU e lidar frontale di $180^\circ$ \\
+\topic{/platform/ground\_truth} & posa vera da Gazebo, solo per le misure \\
+\topic{/platform/joint\_states} & stati dei giunti di ruote e braccio \\
+\topic{/arm\_effort\_controller/commands} & coppie ai giunti del braccio \\
+\topic{/arm/camera/image}, \topic{/arm/camera/depth\_image}, \topic{/arm/camera/camera\_info} & telecamera al polso \\
+\topic{/arm/goal\_pose} & goal del punto di presa senza risultato (\texttt{Pose}) \\
+\topic{/arm/gripper/attach}, \topic{/arm/gripper/detach}, \topic{/arm/gripper/state} & pinza magnetica \\
+\topic{/aruco\_single/pose}, \topic{/wall\_detector/pose} & posa del muro dal marker o dalla profondit\`a \\
+\topic{/wall\_detector/far}, \topic{/wall\_segments} & muro visto da lontano dalla telecamera; segmenti della scansione lunghi come il muro \\
+\topic{/arm/move\_arm} & action \texttt{MoveArm} di \texttt{ros2\_kdl\_node} \\
+\topic{/arm/grasp\_step} & action \texttt{GraspStep} di \texttt{aruco\_grasp\_node} \\
+\topic{/platform/align\_base} & action \texttt{AlignBase} di \texttt{laser\_align\_node} \\
+\topic{/navigate\_to\_pose} & action dei goal di Nav2 \\
+\topic{/map}, \topic{/amcl\_pose} & mappa e posa stimata da AMCL \\
+\bottomrule
+\end{longtable}

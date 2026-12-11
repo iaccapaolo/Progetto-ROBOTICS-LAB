@@ -1,117 +1,102 @@
-\chapter{Modello del robot (fase 1)}
+\chapter{Modello del robot e mondi}
 \label{ch:modello}
 
-Il robot \`e descritto in Xacro nel pacchetto \texttt{husky\_ur\_description}.
-Il file principale \file{husky\_ur.urdf.xacro} non ridefinisce n\'e la base n\'e
-il braccio: richiama le macro ufficiali di Clearpath e di Universal Robots e
-aggiunge soltanto ci\`o che serve al progetto, cio\`e le interfacce
-\texttt{ros2\_control} del braccio e i sensori.
+Il robot è descritto in Xacro nel pacchetto \texttt{husky\_ur\_description}.
+Il file principale, \file{urdf/husky\_ur.urdf.xacro}, non ridefinisce né la
+base né il braccio: richiama le macro ufficiali di Clearpath e di Universal
+Robots e aggiunge solo le parti del progetto (figura~\ref{fig:xacro}).
+Riusare i modelli ufficiali dà geometria, masse e inerzie corrette senza
+doverle ricavare, e le stesse inerzie servono al modello dinamico del
+controllo (capitolo~\ref{ch:matematica}).
 
-\begin{figure}[h]
+\begin{figure}[htb]
 \centering
-\begin{tikzpicture}[
-  node distance=0.9cm and 1.4cm,
-  box/.style={draw, rounded corners, minimum width=3.2cm, minimum height=0.8cm, align=center, font=\small},
-  arr/.style={-{Latex}, thick}]
-  \node[box, fill=blue!8] (main) {\file{husky\_ur.urdf.xacro}};
-  \node[box, below left=of main, xshift=1cm] (a200) {macro \texttt{a200}\\(Clearpath)};
-  \node[box, below=of main] (ur) {macro \texttt{ur\_robot}\\(Universal Robots)};
-  \node[box, below right=of main, xshift=-1cm] (sens) {\file{sensors.urdf.xacro}};
-  \node[box, below=of ur] (rc) {\file{arm.ros2\_control.xacro}};
-  \draw[arr] (main) -- (a200);
-  \draw[arr] (main) -- (ur);
-  \draw[arr] (main) -- (sens);
-  \draw[arr] (main.east) to[out=-10,in=0] (rc.east);
+\begin{tikzpicture}[x=1cm, y=1cm,
+  box/.style={draw, rounded corners, minimum width=3.3cm, minimum height=0.9cm,
+              align=center, font=\small},
+  arr/.style={-{Latex[length=2mm]}, thick}]
+  \node[box, fill=blue!8] (main) at (7.0,2.2) {\file{husky\_ur.urdf.xacro}\\ arg \texttt{walls}};
+  \node[box] (a200) at (0.9,0) {macro \texttt{a200}\\ (Clearpath)};
+  \node[box] (ur) at (4.6,0) {macro \texttt{ur\_robot}\\ (Universal Robots)};
+  \node[box] (rc) at (8.3,0) {\file{arm.ros2\_}\\ \file{control.xacro}};
+  \node[box] (sens) at (12.0,0) {\file{sensors.urdf.xacro}};
+  \node[box] (grip) at (12.0,1.6) {\file{gripper.urdf.xacro}};
+  \draw[arr] (main) -- (a200.north);
+  \draw[arr] (main) -- (ur.north);
+  \draw[arr] (main) -- (rc.north);
+  \draw[arr] (main) -- (sens.north);
+  \draw[arr] (main) -- (grip.west);
 \end{tikzpicture}
-\caption{Composizione della descrizione del robot.}
+\caption{Composizione della descrizione del robot. L'argomento
+\texttt{walls} (nomi dei muri del mondo) arriva dal launch e genera un giunto
+staccabile per muro.}
+\label{fig:xacro}
 \end{figure}
 
-\section{Base mobile (fase 1a)}
+\section{Base mobile}
+\label{sec:base}
 
-\subsection{Modello}
-
-La base \`e la macro \texttt{a200} del pacchetto
-\texttt{clearpath\_platform\_description}, usata senza modifiche. Riusare il
-modello ufficiale garantisce geometria, masse e inerzie corrette e il blocco
-\texttt{ros2\_control} gi\`a pronto per Gazebo.
-
-La macro legge alcuni argomenti Xacro. Il nostro file li dichiara
-\emph{prima} dell'\texttt{include}, perch\'e in Xacro vale la prima
-dichiarazione di un argomento:
-
+La base è la macro \texttt{a200} di \texttt{clearpath\_platform\_description},
+usata senza modifiche. La macro legge alcuni argomenti Xacro che il file
+principale dichiara \emph{prima} dell'\texttt{include}, perché in Xacro vale
+la prima dichiarazione di un argomento:
 \begin{lstlisting}[language=XML]
 <xacro:arg name="is_sim" default="true"/>
 <xacro:arg name="namespace" default=""/>
 <xacro:arg name="gazebo_controllers"
            default="$(find husky_ur_description)/config/controllers.yaml"/>
 \end{lstlisting}
+Il robot è così in modalità simulazione, senza namespace, e il plugin di
+Gazebo carica il file dei controller del progetto invece di quello di
+Clearpath. Gli stati dei giunti escono su \topic{/platform/joint\_states}.
 
-In questo modo il robot \`e in modalit\`a simulazione, senza namespace, e il
-plugin di Gazebo carica il nostro file dei controller invece di quello di
-Clearpath.
+L'Husky ha quattro ruote motrici e le due di ogni lato ricevono lo stesso
+comando (\emph{skid steer}): il controller è il
+\texttt{diff\_drive\_controller} con due ruote per lato.
 
-\subsection{Controllore della base}
-
-Il Husky ha quattro ruote motrici, e le due di ogni lato ricevono lo stesso
-comando (\emph{skid steer}). Si usa quindi il
-\texttt{diff\_drive\_controller}, con due ruote per lato:
-
-\begin{center}
-\begin{tabular}{ll}
+\begin{center}\small
+\begin{tabular}{@{}lll@{}}
 \toprule
-Parametro & Valore \\
+\textbf{Parametro} & \textbf{Valore} & \textbf{Motivo} \\
 \midrule
-\texttt{wheel\_separation} & 0{,}555~m \\
-\texttt{wheel\_separation\_multiplier} & 1{,}90 (1{,}875 per Clearpath) \\
-\texttt{wheel\_radius} & 0{,}1651~m \\
-velocit\`a lineare massima & $\pm 1{,}0$~m/s \\
-velocit\`a angolare massima & $\pm 1{,}0$~rad/s \\
-\texttt{cmd\_vel\_timeout} & 0{,}5~s \\
-\texttt{enable\_odom\_tf} & \texttt{false} (\texttt{true} fino alla fase 5) \\
+\texttt{wheel\_separation} & 0{,}555~m & geometria di \texttt{clearpath\_control} \\
+\texttt{wheel\_separation\_multiplier} & 1{,}90 & tarato in Gazebo (Clearpath: 1{,}875) \\
+\texttt{wheel\_radius} & 0{,}1651~m & geometria di \texttt{clearpath\_control} \\
+velocità lineare e angolare & $\pm1{,}0$~m/s, $\pm1{,}0$~rad/s & limiti dell'Husky \\
+\texttt{cmd\_vel\_timeout} & 0{,}5~s & base ferma se i comandi cessano \\
+\texttt{publish\_rate} & 50~Hz & odometria per l'EKF \\
+\texttt{enable\_odom\_tf} & \texttt{false} & \texttt{odom}~$\to$~\texttt{base\_link} dall'EKF \\
+\texttt{use\_stamped\_vel} & \texttt{false} & \texttt{Twist} senza timbro temporale (stamp) \\
 \bottomrule
 \end{tabular}
 \end{center}
 
-I parametri geometrici vengono da \texttt{clearpath\_control}. Il
-moltiplicatore corregge la carreggiata efficace: in uno skid steer le
-ruote strisciano lateralmente durante la rotazione, e il robot ruota come se
-le ruote fossero pi\`u distanti di quanto sono. Il valore di Clearpath, 1{,}875,
-\`e tarato sul robot vero; nella fase 4 \`e stato tarato in Gazebo a 1{,}90
-(sezione~\ref{sec:slam}). Fino alla fase 5, a differenza di
-Clearpath, \texttt{enable\_odom\_tf} era attivo, perch\'e Nav2 (fase 4) ha
-bisogno della trasformazione \texttt{odom}~$\to$~\texttt{base\_link} e non
-c'era un filtro EKF che la pubblicasse. Dalla fase 6 la pubblica l'EKF di
-\texttt{robot\_localization}, e il controller pubblica solo il messaggio
-dell'odometria con le covarianze di Clearpath
-(capitolo~\ref{ch:odometria}).
+Il moltiplicatore della carreggiata tiene conto dello slittamento laterale
+delle ruote in rotazione (sezione~\ref{sec:m-base}). Le covarianze
+dell'odometria sono quelle di \texttt{clearpath\_control}, con la velocità di
+imbardata dieci volte meno affidabile delle altre componenti, perché è quella
+che lo slittamento altera di più. Il controller riceve i comandi su
+\topic{/platform/cmd\_vel\_unstamped}, dove li scrive \texttt{twist\_mux}
+(sezione~\ref{sec:nav-twistmux}).
 
-Il controllore riceve i comandi su \topic{/platform/cmd\_vel\_unstamped}
-(\texttt{geometry\_msgs/Twist}): il nome deriva dal namespace
-\texttt{platform} del controller di Clearpath e dall'opzione
-\texttt{use\_stamped\_vel: false}.
+\section{Braccio}
+\label{sec:braccio-modello}
 
-\section{Braccio (fase 1b)}
+Il braccio è la macro \texttt{ur\_robot} di \texttt{ur\_description} con
+\texttt{ur\_type="ur5e"} e i file di parametri ufficiali (limiti, cinematica,
+parametri fisici, visuali). È montato sul frame \texttt{default\_mount} della
+piastra superiore, spostato di 25~cm in avanti, e l'origine di
+\texttt{arm\_base\_link} risulta in $(0{,}25;\ 0;\ 0{,}224)$~m da
+\texttt{base\_link}, con gli assi allineati. Tutti i link e i giunti hanno il
+prefisso \texttt{arm\_} (\texttt{tf\_prefix}), perché sia il Husky sia l'UR
+definiscono un \texttt{base\_link} e i nomi nell'albero devono essere unici.
 
-\subsection{Montaggio}
-
-Il braccio \`e la macro \texttt{ur\_robot} di \texttt{ur\_description} con
-\texttt{ur\_type="ur5e"}, montata sul frame \texttt{default\_mount} della
-piastra superiore, 25~cm avanti rispetto al centro della base. Ne risulta
-l'origine di \texttt{arm\_base\_link} in $(0{,}25;\ 0;\ 0{,}224)$~m rispetto a
-\texttt{base\_link}, con gli assi allineati: $x$ in avanti, $z$ in alto.
-
-Tutti i link e i giunti del braccio hanno il prefisso \texttt{arm\_}
-(\texttt{tf\_prefix}), perch\'e sia il Husky sia l'UR definiscono un
-\texttt{base\_link} e i nomi devono essere unici nell'albero.
-
-\subsection{Interfacce \texttt{ros2\_control}}
-
-La macro UR pu\`o generare il proprio blocco \texttt{ros2\_control}, ma nella
-versione per Ignition dichiara solo le interfacce di comando in posizione e
-velocit\`a. Il blocco \`e quindi scritto nel nostro
+\paragraph{Interfacce \texttt{ros2\_control}.} La macro UR può generare il
+proprio blocco \texttt{ros2\_control}, ma la versione per Ignition dichiara
+solo comandi in posizione e velocità. Il blocco è quindi scritto in
 \file{arm.ros2\_control.xacro} (\texttt{generate\_ros2\_control\_tag="false"}
-nella macro). Dalla fase 2b ogni giunto ha:
-
+nella macro), con il plugin \texttt{ign\_ros2\_control/IgnitionSystem} e, per
+ogni giunto, un comando in coppia e tre stati:
 \begin{lstlisting}[language=XML]
 <joint name="${name}">
   <command_interface name="effort"/>
@@ -122,128 +107,243 @@ nella macro). Dalla fase 2b ogni giunto ha:
   <state_interface name="effort"/>
 </joint>
 \end{lstlisting}
+\texttt{initial\_value} fissa la configurazione allo spawn:
+\begin{equation*}
+  q_0 = (0,\ -1{,}57,\ 1{,}57,\ -1{,}57,\ -1{,}57,\ 1{,}57)~\text{rad},
+\end{equation*}
+con il gomito a $90^\circ$, lontano dalle singolarità, e pinza e telecamera
+rivolte verso il basso (sezione~\ref{sec:m-singolarita}).
 
-Il parametro \texttt{initial\_value} imposta la posizione del giunto al
-momento dello spawn. Nella fase 1b l'interfaccia di comando era
-\texttt{position}, usata da un \texttt{joint\_trajectory\_controller}; il
-passaggio alla coppia \`e descritto nel capitolo~\ref{ch:controllo}.
-
-\subsection{Un solo URDF per due robot}
+\section{Un solo URDF e un solo \texttt{controller\_manager}}
 \label{sec:urdf-unico}
 
-Base e braccio sono trattati come due robot, ma sono descritti da un solo
-URDF, \file{husky\_ur.urdf.xacro}, composto da parti separate:
+Base e braccio sono due robot dal punto di vista del software, ma sono
+descritti da un solo URDF:
+\begin{itemize}
+  \item il braccio è fissato alla piastra della base, cioè un giunto fisso, e
+        in URDF un giunto collega link dello stesso albero; la massa del
+        braccio entra così nella dinamica simulata della base;
+  \item TF è un albero unico: la pinza nel frame \texttt{map} richiede la
+        catena \texttt{map}~$\to$~\texttt{odom}~$\to$~\texttt{base\_link}~%
+        $\to\dots\to$~\texttt{arm\_grasp\_point}, che con due URDF
+        richiederebbe due \texttt{robot\_state\_publisher} e una trasformata
+        statica da mantenere a mano;
+  \item in Gazebo diventano un solo modello: due modelli andrebbero uniti con
+        un plugin, meno stabile di un giunto interno;
+  \item è la soluzione di Clearpath per un Husky con un manipolatore, che
+        produce un'unica descrizione.
+\end{itemize}
+La separazione tra i due robot sta nei controller, nei topic e nelle action.
+
+Il plugin \texttt{ign\_ros2\_control} si carica una volta per modello e legge
+tutti i blocchi \texttt{ros2\_control} dell'URDF, quello della base (da
+Clearpath) e quello del braccio. I due robot condividono quindi un solo
+\texttt{controller\_manager} e un solo \file{config/controllers.yaml}:
 
 \begin{center}\small
-\begin{tabularx}{\textwidth}{l>{\raggedright\arraybackslash}p{4.6cm}X}
+\begin{tabularx}{\textwidth}{@{}lX@{}}
 \toprule
-\textbf{Parte} & \textbf{Da dove} & \textbf{Cosa descrive} \\
+\textbf{Controller} & \textbf{Ruolo} \\
 \midrule
-Base & macro \texttt{a200} di \texttt{clearpath\_platform\_description} & telaio, ruote, \texttt{ros2\_control} della base \\
-Braccio & macro \texttt{ur\_robot} di \texttt{ur\_description} & link e giunti dell'UR5e, prefisso \texttt{arm\_} \\
-Interfacce del braccio & \file{arm.ros2\_control.xacro} & blocco \texttt{ros2\_control} del braccio \\
-Sensori & \file{sensors.urdf.xacro} & lidar, IMU, telecamera \\
-Pinza & \file{gripper.urdf.xacro} & piastra e giunto staccabile \\
+\texttt{controller\_manager} & \texttt{update\_rate} 500~Hz,
+  \param{use\_sim\_time}; con i passi di 3~ms gira a ogni passo, cioè a
+  333~Hz (sezione~\ref{sec:m-tempi}) \\
+\texttt{joint\_state\_broadcaster} & stati di tutti i giunti su
+  \topic{/platform/joint\_states}, a ogni ciclo \\
+\texttt{platform\_velocity\_controller} & \texttt{diff\_drive\_controller}
+  della base (sezione~\ref{sec:base}) \\
+\texttt{arm\_effort\_controller} & \texttt{JointGroupEffortController}: scrive
+  le sei coppie ricevute su \topic{/arm\_effort\_controller/commands}, nell'ordine
+  della lista \texttt{joints}, che è quello della catena KDL \\
 \bottomrule
 \end{tabularx}
 \end{center}
 
-Un solo URDF perch\'e:
+L'\texttt{update\_rate} è stato alzato dai 50~Hz iniziali perché il loop di
+coppia del braccio si chiude attraverso il \texttt{controller\_manager}: lo
+stato esce a un ciclo e la coppia calcolata entra al ciclo successivo, e con
+20~ms di ritardo il controllo in coppia non sarebbe accettabile.
+
+\section{Pinza magnetica e punto di presa}
+\label{sec:pinza}
+
+\file{gripper.urdf.xacro} definisce la macro \texttt{magnet\_gripper}, montata
+su \texttt{arm\_tool0}:
 \begin{itemize}
-  \item \textbf{sono un corpo solo}: il braccio \`e fissato alla piastra della
-        base, cio\`e un giunto fisso, che in URDF collega link dello stesso
-        albero; la massa del braccio entra cos\`i nella dinamica della base;
-  \item \textbf{TF \`e un albero unico}: la pinza nel frame \texttt{map}
-        richiede la catena \texttt{map}~$\to$~\texttt{odom}~$\to$~%
-        \texttt{base\_link}~$\to \dots \to$~\texttt{arm\_grasp\_point}; con due
-        URDF servirebbero due \texttt{robot\_state\_publisher} e una
-        trasformata statica tra i due alberi, da mantenere a mano;
-  \item \textbf{in Gazebo sono un modello solo}: con due modelli il braccio
-        andrebbe unito alla base con un plugin, meno stabile di un giunto
-        interno;
-  \item \textbf{\`e come fa Clearpath}: un Husky con un UR si descrive in
-        \file{robot.yaml} e il generatore (\texttt{clearpath\_manipulators})
-        produce un'unica descrizione; anche MoveIt ne richiede una.
+  \item \texttt{arm\_gripper\_link}: disco di raggio 4~cm e spessore 2~cm,
+        100~g, con collisione. Sporge più della telecamera (1{,}25~cm), così
+        è la pinza a toccare il muro. Inerzia del cilindro pieno
+        ($I_{xx} = I_{yy} = m(3r^2+h^2)/12$,
+        $I_{zz} = mr^2/2$);
+  \item \texttt{arm\_grasp\_point}: frame senza massa al centro della faccia
+        esterna, 2~cm oltre la flangia lungo $z$. È la punta della catena KDL:
+        i goal del braccio sono direttamente le pose della faccia della
+        pinza, senza offset da aggiungere a mano.
 \end{itemize}
-La separazione tra i due robot \`e nel software: controllori, topic
-(\topic{/platform/\dots}, \topic{/arm/\dots}) e nodi separati, e
-un'interfaccia esplicita tra i due, le action del
-capitolo~\ref{ch:integrazione}. Due URDF avrebbero senso con robot
-fisicamente distinti; per mostrare la modularit\`a basterebbe un argomento
-xacro che generi solo la base.
 
-\subsection{Un solo \texttt{controller\_manager}}
-\label{sec:cm}
+\paragraph{Giunti staccabili.} La stessa macro genera, per ogni nome
+dell'argomento \texttt{walls}, un sistema \texttt{DetachableJoint} di Gazebo
+tra \texttt{arm\_wrist\_3\_link} e il link \texttt{link} del muro, e
+\file{magnet\_gripper.py} presenta agli altri nodi una pinza sola. Il
+funzionamento di giunti e pinza è nella sezione~\ref{sec:vp-pinza}; il carico
+aggiunto al modello dinamico nella sezione~\ref{sec:carico}.
 
-Il plugin \texttt{ign\_ros2\_control} viene caricato una sola volta per
-modello di Gazebo e legge \emph{tutti} i blocchi \texttt{ros2\_control}
-dell'URDF: quello della base (da Clearpath) e quello del braccio (nostro).
-Base e braccio condividono perci\`o un unico \texttt{controller\_manager} e un
-unico file \file{controllers.yaml}. La separazione tra i due robot \`e
-mantenuta nei nomi: controller \texttt{platform\_*} e \texttt{arm\_*}.
+\section{Sensori}
+\label{sec:sensori}
 
-\section{Sensori (fase 1c)}
+I sensori sono macro di \file{sensors.urdf.xacro}. Il mondo vuoto di Gazebo
+Fortress non carica i sistemi che eseguono i sensori, quindi li porta la
+descrizione del robot, come nell'esempio iiwa del corso:
+\texttt{Sensors} con il motore \texttt{ogre2} per lidar e telecamera, e
+\texttt{Imu}, che calcola le IMU a parte. Lo stesso blocco carica
+\texttt{OdometryPublisher}, che pubblica la posa vera della base su
+\topic{/platform/ground\_truth} a 50~Hz: serve solo a misurare gli errori di
+stima e alla simulazione della pinza.
 
-I sensori sono definiti come macro in \file{sensors.urdf.xacro}.
-
-\subsection{Sistema \texttt{Sensors} di Gazebo}
-
-Il mondo vuoto di Gazebo Fortress non carica il sistema che esegue il
-rendering dei sensori (lidar e telecamere). Lo carica quindi la descrizione
-del robot, come nell'esempio iiwa del corso, con il motore \texttt{ogre2}.
-
-\subsection{Lidar frontale della base}
-
-Un \texttt{gpu\_lidar} montato 12~cm davanti al \texttt{front\_bumper\_mount}
-di Clearpath, cio\`e davanti al telaio e alle ruote anteriori:
-
-\begin{center}
-\begin{tabular}{ll}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}lX@{}}
 \toprule
-Topic & \topic{/platform/scan} (\texttt{sensor\_msgs/LaserScan}) \\
-Frame & \texttt{lidar\_link} \\
-Campo visivo & $180^\circ$ ($-\pi/2 \dots \pi/2$), 360 campioni \\
-Portata & 0{,}10--10~m, risoluzione 1~cm \\
-Frequenza & 10~Hz \\
-Posizione & 0{,}53~m davanti al centro della base, circa 0{,}22~m dal suolo \\
+\multicolumn{2}{@{}l}{\textbf{Lidar frontale} (\texttt{gpu\_lidar}, frame \texttt{lidar\_link})} \\
+\midrule
+Montaggio & 12~cm davanti al \texttt{front\_bumper\_mount}, davanti al telaio
+  e alle ruote; piano di scansione a circa 0{,}22~m dal suolo \\
+Campo e risoluzione & $180^\circ$ ($-\pi/2\dots\pi/2$), 360 campioni,
+  portata 0{,}10--10~m, risoluzione 1~cm \\
+Uscita & \topic{/platform/scan}, 10~Hz \\
+\midrule
+\multicolumn{2}{@{}l}{\textbf{IMU della base} (frame \texttt{imu\_link})} \\
+\midrule
+Montaggio & sulla verticale del centro della base, 10~cm sopra
+  \texttt{base\_link}: l'asse delle rotazioni sul posto \\
+Rumore & giroscopio $\sigma = 2\cdot10^{-4}$~rad/s, accelerometro
+  $\sigma = 1{,}7\cdot10^{-2}$~m/s$^2$ (esempio IMU di Gazebo) \\
+Uscita & \topic{/platform/imu}, 100~Hz \\
+\midrule
+\multicolumn{2}{@{}l}{\textbf{Telecamera RGB-D al polso} (\texttt{rgbd\_camera},
+  frame \texttt{arm\_camera\_optical\_frame})} \\
+\midrule
+Montaggio & su \texttt{arm\_tool0}, 7~cm a lato della flangia, ruotata di
+  $-90^\circ$ attorno a $y$: la direzione di vista coincide con l'asse $z$
+  della flangia, la direzione di avvicinamento \\
+Immagine & $320 \times 240$, campo orizzontale 1{,}204~rad ($69^\circ$),
+  piani di taglio 0{,}1--10~m \\
+Uscita & \topic{/arm/camera/image}, \topic{/arm/camera/depth\_image},
+  \topic{/arm/camera/camera\_info}, 10~Hz \\
 \bottomrule
-\end{tabular}
+\end{tabularx}
 \end{center}
 
-Il campo visivo \`e limitato a $180^\circ$ perch\'e la met\`a posteriore
-sarebbe coperta dal robot stesso. Il piano di scansione \`e basso: i muri da
-rimuovere devono essere pi\`u alti di 0{,}22~m per essere visti.
+\paragraph{Scelte.} Il campo del lidar è limitato a $180^\circ$ perché la
+metà posteriore sarebbe coperta dal robot. Il piano di scansione è basso:
+solo gli oggetti più alti di circa 0{,}22~m sono visti, quindi i muri da
+togliere sono alti 0{,}35~m, mentre il muro sollevato dal braccio esce dalla
+scansione (è il controllo dopo il sollevamento). Il campo visivo della
+telecamera è quello della camera a colori di una Intel RealSense D435. La
+risoluzione era $640\times480$ a 15~Hz ed è stata ridotta per alleggerire la
+simulazione: con il passo della fisica di 1~ms e la telecamera piena la
+simulazione andava a 0{,}4 volte il tempo reale (misurato). Il rilevatore senza
+marker legge ora ogni pixel invece di uno ogni due, quindi la nuvola ha gli
+stessi punti.
 
-\subsection{Telecamera RGB-D al polso}
+\paragraph{Frame ottico.} Le immagini sono riferite a
+\texttt{arm\_camera\_optical\_frame}, ruotato di $(-\pi/2,\ 0,\ -\pi/2)$
+rispetto a \texttt{arm\_camera\_link}: $z$ in avanti, $x$ a destra, $y$ in
+basso, la convenzione ROS attesa da \texttt{aruco\_ros} e da
+\texttt{image\_geometry}. Il tag \texttt{ignition\_frame\_id} mette nei
+messaggi il nome del link dell'URDF invece del nome con ambito di Gazebo, che
+nell'albero TF non esiste.
 
-Un \texttt{rgbd\_camera} fissato su \texttt{arm\_tool0}, 7~cm a lato della
-flangia. Il giunto ruota la telecamera di $-90^\circ$ attorno a $y$, cos\`i
-l'asse $x$ della telecamera (la direzione di vista in Gazebo) coincide con
-l'asse $z$ di \texttt{arm\_tool0}, la direzione di avvicinamento dell'utensile.
+\section{Mondi}
+\label{sec:mondi}
 
-\begin{center}
-\begin{tabular}{ll}
+I mondi sono in \file{worlds/}; il nome del mondo dentro il file coincide con
+il nome del file, perché il servizio che toglie la pausa contiene il nome del
+mondo. Tutti partono dal mondo vuoto di Gazebo Fortress (sistemi di fisica,
+comandi utente, scene broadcaster e contatti, luce, pavimento) con passo della
+fisica di 3~ms e fattore di tempo reale 1. Il robot nasce nell'origine.
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}lX@{}}
 \toprule
-Topic & \topic{/arm/camera/image}, \topic{/arm/camera/depth\_image},
-        \topic{/arm/camera/camera\_info} \\
-Frame & \texttt{arm\_camera\_optical\_frame} \\
-Risoluzione & $640 \times 480$, campo visivo orizzontale 1{,}204~rad ($69^\circ$) \\
-Profondit\`a & 0{,}1--5{,}0~m \\
-Frequenza & 15~Hz \\
+\textbf{Mondo} & \textbf{Contenuto e uso} \\
+\midrule
+\texttt{wall} & solo il muro con marker, in $(0{,}80;\ 0)$ con imbardata
+  0{,}35~rad ($20^\circ$), alla portata del braccio senza muovere la base:
+  prove del braccio e della presa, senza navigazione \\
+\texttt{wall\_plain} & lo stesso, con il muro senza marker: prove della
+  visione dalla profondità \\
+\texttt{arena} & due stanze (A: $x$ da $-1$ a 3{,}5~m; B: da 3{,}5 a 8~m;
+  $y$ da $-2$ a 2~m), pareti alte 0{,}5~m, divise da una parete con una porta
+  di 1{,}4~m chiusa da \texttt{wall\_1} (con marker, imbardata 0{,}35~rad) in
+  $(3{,}5;\ 0)$; goal $(6;\ 0)$. Mondo della mappa salvata; missione con la
+  mappa o con lo SLAM \\
+\texttt{office} & $10 \times 6$~m mai mappato: stanze A e C separate da un
+  ripostiglio chiuso, corridoio con un pilastro, due porte di 1{,}4~m chiuse
+  da \texttt{wall\_1} in $(1{,}2;\ 2)$ e \texttt{wall\_2} in $(7;\ 2)$, senza
+  marker; goal $(7;\ 0)$. Ambiente mai visto, due muri, percorso non dritto \\
+\texttt{office\_test} & \texttt{office} con un blocco grigio fisso delle
+  dimensioni del muro, fuori percorso: solo il colore lo distingue da un muro
+  da togliere, e deve essere ignorato \\
+\texttt{warehouse} & capannone di $14 \times 11{,}8$~m con pareti alte
+  2{,}5~m, tre stanze collegate solo da passaggi chiusi da tre muri senza
+  marker; arredi di Gazebo Fuel; goal $(10{,}3;\ 0)$. Tre muri, ambiente
+  ingombro, deposito vincolato \\
 \bottomrule
-\end{tabular}
+\end{tabularx}
 \end{center}
 
-Risoluzione e campo visivo sono quelli della telecamera a colori di una Intel
-RealSense D435. Le immagini sono riferite a un \emph{frame ottico}
-($z$ avanti, $x$ a destra, $y$ in basso), la convenzione ROS attesa da
-\texttt{aruco\_ros} nella fase 3; il frame ottico \`e ruotato di
-$(-\pi/2,\ 0,\ -\pi/2)$ rispetto a \texttt{arm\_camera\_link}.
+I muri sono inclusi come modelli (\texttt{model://wall} o
+\texttt{model://wall\_plain}) con i nomi \texttt{wall\_1}, \texttt{wall\_2},
+\dots: il launch del robot li trova cercando nel file del mondo gli
+\texttt{include} il cui nome comincia con \texttt{wall\_}, e da quella lista
+nascono i giunti staccabili, i bridge della pinza e i muri da sganciare
+all'avvio. Nei mondi con navigazione i muri sono ruotati di
+$15$--$20^\circ$ rispetto al passaggio: ai lati restano varchi più stretti
+della base (0{,}67~m), quindi il passaggio è davvero chiuso, e servono sia
+l'orientamento della pinza sia l'allineamento.
 
-\subsection{Frame dei messaggi e bridge}
+\paragraph{Il mondo \texttt{warehouse}.} Le tre stanze sono il ricevimento
+merci (partenza, con carrello elevatore, transpallet e bancali), il magazzino,
+diviso da una fila di scaffalature per pallet con un solo varco, e l'ufficio
+(goal). Gli arredi sono modelli di Gazebo Fuel adattati: una sola scatola di
+collisione per modello statico (con le collisioni originali il mondo aveva 349
+forme e andava a 0{,}3--0{,}46 volte il tempo reale), texture ridotte e ombre
+spente, rosso e arancione resi gialli (i muri rimovibili restano gli unici
+oggetti rossi), una scatola su ogni ripiano basso e un bancale con una cassa in
+ogni campata (il lidar vede un solo piano a 0{,}22~m, e gli scaffali
+sembrerebbero vuoti). \texttt{wall\_2} è orientato in modo che la base
+allineata abbia una cassa sulla sinistra, che copre il deposito sinistro: il
+lato del deposito deve davvero essere scelto.
 
-Il tag \texttt{ignition\_frame\_id} imposta come frame dei messaggi il link
-dell'URDF, invece del nome con scope di Gazebo, che nell'albero TF di ROS non
-esiste. Il \texttt{parameter\_bridge} di \texttt{ros\_gz\_bridge} porta in ROS
-scansione, immagine, profondit\`a e parametri intrinseci, in un solo verso
-(Gazebo~$\to$~ROS).
+\subsection{Il modello del muro}
+\label{sec:muro}
+
+\file{models/wall/model.sdf} descrive il muro da togliere:
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+\toprule
+Dimensioni & $0{,}10 \times 0{,}40 \times 0{,}35$~m, centro a 0{,}175~m dal suolo \\
+Massa e inerzia & 1~kg; $I_{xx} = 0{,}0235$, $I_{yy} = 0{,}0110$,
+  $I_{zz} = 0{,}0142$~kg\,m$^2$ (scatola piena) \\
+Colore & rosso, diffuso $(0{,}7;\ 0{,}2;\ 0{,}1)$ \\
+Piastra di presa & $0{,}10 \times 0{,}10 \times 0{,}005$~m, bianca, centro
+  a 0{,}1775~m dal centro del muro (sommità a 0{,}18~m, cioè 0{,}355~m da
+  terra), solo visiva \\
+Marker & ArUco 201, piano di $0{,}08 \times 0{,}08$~m con la texture
+  \file{aruco-201.png} (modello \texttt{arucotag} del corso), a 0{,}1801~m
+  dal centro del muro, 0{,}1~mm sopra la piastra, solo visivo \\
+Plugin & \texttt{PosePublisher}: posa vera su \topic{/model/<nome>/pose}, 10~Hz \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Il muro è più alto del piano del lidar, così la base lo vede, e leggero
+abbastanza da essere sollevato dall'UR5e (carico massimo 5~kg). La piastra
+indica dove toccare il muro, come le piastre ferromagnetiche dei mattoni della
+MBZIRC; è bianca perché il bordo nero del marker risalti, e non ha collisione
+perché il contatto avviene con la sommità del muro, 5~mm sotto la faccia
+superiore della piastra. Le scelte che servono alla visione (piastra bianca,
+colore rosso riservato ai muri rimovibili) sono motivate nella
+sezione~\ref{sec:vp-muro}. \file{models/wall\_plain} è identico, senza
+marker: la sua posa viene dall'immagine di profondità.

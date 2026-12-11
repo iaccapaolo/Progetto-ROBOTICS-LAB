@@ -65,6 +65,11 @@ class BlockedPassageNavigator(BasicNavigator):
         self.declare_parameter('turn_radius', 0.70)      # m, room needed to turn on the spot (corners of the base: 0.65 m)
 
         self.map = None
+        # The map as a 2D array (rows y, columns x), and the not-free cells counted around every cell (free_in_map),
+        # both computed once per map: SLAM publishes a new map every map_update_interval (2 s)
+        self.grid = None
+        self.window = None
+        self.window_k = None
         # map_server publishes the map once, transient local: a late subscriber gets it too
         map_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(OccupancyGrid, '/map', self.map_callback, map_qos)
@@ -92,6 +97,27 @@ class BlockedPassageNavigator(BasicNavigator):
 
     def map_callback(self, msg):
         self.map = msg
+        self.grid = np.asarray(msg.data, dtype=np.int8).reshape(msg.info.height, msg.info.width)
+        self.window = None
+
+    def wait_map(self):
+        """Waits for the first map (map_server or SLAM)."""
+        while self.map is None:
+            rclpy.spin_once(self, timeout_sec=0.1)
+
+    def map_cells(self, cx, cy, radius, condition):
+        """Centres (x, y arrays in the map frame) of the map cells within the square of half side radius around
+        (cx, cy) where condition (on the cell values) holds. Only that part of the map is read, not the whole map."""
+        info = self.map.info
+        res, ox, oy = info.resolution, info.origin.position.x, info.origin.position.y
+        c0 = max(int(math.floor((cx - radius - ox) / res)), 0)
+        c1 = min(int(math.ceil((cx + radius - ox) / res)), info.width)
+        r0 = max(int(math.floor((cy - radius - oy) / res)), 0)
+        r1 = min(int(math.ceil((cy + radius - oy) / res)), info.height)
+        if c0 >= c1 or r0 >= r1:
+            return np.empty(0), np.empty(0)
+        rows, cols = np.nonzero(condition(self.grid[r0:r1, c0:c1]))
+        return ox + (cols + c0 + 0.5) * res, oy + (rows + r0 + 0.5) * res
 
     def to_map(self, header):
         """Transform from the frame of a stamped message to the map frame, at the time of the message: the pose of
@@ -217,16 +243,18 @@ class BlockedPassageNavigator(BasicNavigator):
 
     def free_in_map(self, x, y):
         """For arrays of points (x, y) in the map frame: True where all the map cells within map_tolerance are
-        free. Computed on the whole map at once (NumPy), not cell by cell."""
+        free. Computed on the whole map at once (NumPy), not cell by cell, and only once per map."""
         info = self.map.info
         k = math.ceil(self.param('map_tolerance') / info.resolution)
-        # Cells not free (100 occupied, -1 unknown); outside the map counts as not free
-        not_free = np.asarray(self.map.data, dtype=np.int8).reshape(info.height, info.width) != 0
-        padded = np.pad(not_free, k, constant_values=True).astype(np.int32)
-        # Not-free cells in the (2k+1) x (2k+1) window around every cell, from the integral image
-        s = np.pad(padded.cumsum(axis=0).cumsum(axis=1), ((1, 0), (1, 0)))
-        w = 2 * k + 1
-        window = s[w:, w:] - s[:-w, w:] - s[w:, :-w] + s[:-w, :-w]
+        if self.window is None or self.window_k != k:
+            # Cells not free (100 occupied, -1 unknown); outside the map counts as not free
+            padded = np.pad(self.grid != 0, k, constant_values=True).astype(np.int32)
+            # Not-free cells in the (2k+1) x (2k+1) window around every cell, from the integral image
+            s = np.pad(padded.cumsum(axis=0).cumsum(axis=1), ((1, 0), (1, 0)))
+            w = 2 * k + 1
+            self.window = s[w:, w:] - s[:-w, w:] - s[w:, :-w] + s[:-w, :-w]
+            self.window_k = k
+        window = self.window
 
         col = np.floor((x - info.origin.position.x) / info.resolution).astype(int)
         row = np.floor((y - info.origin.position.y) / info.resolution).astype(int)
@@ -246,8 +274,7 @@ class BlockedPassageNavigator(BasicNavigator):
         if self.param('obstacle_check') == 'camera':
             return (self.blockage[0], self.blockage[1]) if self.blockage is not None else None
 
-        while self.map is None:
-            rclpy.spin_once(self, timeout_sec=0.1)
+        self.wait_map()
         # The recovery that revealed the blockage cleared the global costmap: retry while the lidar marks it again
         min_cells = self.param('min_cells')
         for _ in range(10):
@@ -272,34 +299,33 @@ class BlockedPassageNavigator(BasicNavigator):
         the laser alignment starts). At approach_distance from the wall if the base can turn on the spot there,
         otherwise closer, down to approach_min_distance: the corners of the base sweep a circle of 0.65 m while it
         turns, so the map must have no obstacle within turn_radius. With no such place, the one with the
-        most room."""
+        most room. Only the map around the wall is read: an obstacle farther than approach_distance + turn_radius from
+        the wall is more than turn_radius from every waypoint, so it cannot change the choice."""
         normal = (math.cos(self.blockage[2]), math.sin(self.blockage[2]))
         if normal[0] * (base[0] - obstacle[0]) + normal[1] * (base[1] - obstacle[1]) < 0.0:
             normal = (-normal[0], -normal[1])
         # Occupied cells of the map (SLAM or saved map), not of the global costmap: the recovery of Nav2 that may have
         # revealed the blockage has just cleared the costmap, and the lidar has not marked it again yet
-        while self.map is None:
-            rclpy.spin_once(self, timeout_sec=0.1)
-        info = self.map.info
-        grid = np.asarray(self.map.data, dtype=np.int8).reshape(info.height, info.width)
-        j, i = np.nonzero(grid >= 65)    # occupied (occupied_thresh of map_saver: 0.65)
-        # Centres of the occupied cells in the map frame
-        x = info.origin.position.x + (i + 0.5) * info.resolution
-        y = info.origin.position.y + (j + 0.5) * info.resolution
-        best = None
+        self.wait_map()
         a = self.param('approach_distance')
+        turn_radius = self.param('turn_radius')
+        # Occupied cells (occupied_thresh of map_saver: 0.65) around the wall, centres in the map frame
+        x, y = self.map_cells(obstacle[0], obstacle[1], a + turn_radius, lambda g: g >= 65)
+        best = None
         while a >= self.param('approach_min_distance') - 1e-6:
             px, py = obstacle[0] + a * normal[0], obstacle[1] + a * normal[1]
             room = float(np.hypot(x - px, y - py).min()) if x.size else math.inf
             if best is None or room > best[2]:
                 best = (px, py, room, a)
-            if room >= self.param('turn_radius'):
+            if room >= turn_radius:
                 break
             a -= 0.05
         px, py, room, a = best
-        if room < self.param('turn_radius'):
+        if room < turn_radius:
             self.warn(f'No room to turn in front of the wall: waypoint with {room:.2f} m to the closest obstacle')
-        self.info(f'Waypoint {a:.2f} m in front of the wall, {room:.2f} m from the closest obstacle')
+        self.info(f'Waypoint {a:.2f} m in front of the wall, '
+                  + (f'{room:.2f} m from the closest obstacle' if math.isfinite(room)
+                     else f'no obstacle within {turn_radius:.2f} m'))
         return self.make_pose(px, py, math.atan2(-normal[1], -normal[0]))
 
 

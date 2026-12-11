@@ -4,6 +4,7 @@
 // attach/detach requests to the gripper, after checking with TF that the gripper is where it should be.
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <memory>
@@ -94,6 +95,9 @@ class ArucoGraspNode : public rclcpp::Node
                 std::bind(&ArucoGraspNode::handle_goal, this, _1, _2),
                 std::bind(&ArucoGraspNode::handle_cancel, this, _1),
                 std::bind(&ArucoGraspNode::handle_accepted, this, _1));
+            // ends a canceled step that has no arm motion to cancel (attach, release: they wait for the gripper)
+            cancelTimer_ = this->create_wall_timer(std::chrono::milliseconds(100),
+                std::bind(&ArucoGraspNode::check_cancel, this));
 
             RCLCPP_INFO(get_logger(), "Grasp steps on /arm/grasp_step: "
                         "approach, grasp, attach, lift, place, lower, release");
@@ -148,16 +152,25 @@ class ArucoGraspNode : public rclcpp::Node
             return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
         }
 
-        // only the arm motions can be canceled: the cancel is forwarded to ros2_kdl_node
+        // Every step can be canceled. An arm motion running: the cancel is forwarded to ros2_kdl_node and the step
+        // ends with its result. A step waiting for the gripper (attach, release), whose state may never come (attach
+        // refused by magnet_gripper.py): check_cancel ends it, so the next steps are not rejected
         rclcpp_action::CancelResponse handle_cancel(const std::shared_ptr<GoalHandleGraspStep> goal_handle){
             (void)goal_handle;
-            if (!move_handle_){
-                RCLCPP_WARN(get_logger(), "Cancel rejected: no arm motion running");
-                return rclcpp_action::CancelResponse::REJECT;
+            if (move_handle_){
+                move_client_->async_cancel_goal(move_handle_);
+                RCLCPP_INFO(get_logger(), "Cancel request forwarded to ros2_kdl_node");
+            } else {
+                RCLCPP_INFO(get_logger(), "Cancel request received");
             }
-            move_client_->async_cancel_goal(move_handle_);
-            RCLCPP_INFO(get_logger(), "Cancel request forwarded to ros2_kdl_node");
             return rclcpp_action::CancelResponse::ACCEPT;
+        }
+
+        // A step being canceled with no arm motion running or about to start ends here
+        void check_cancel(){
+            if (step_handle_ && step_handle_->is_canceling() && !move_handle_ && !move_pending_){
+                finish_step(Outcome::kCanceled, "Step canceled");
+            }
         }
 
         // the checks of the step run here: a failed check ends the step with its reason
@@ -187,6 +200,7 @@ class ArucoGraspNode : public rclcpp::Node
             options.goal_response_callback = std::bind(&ArucoGraspNode::move_response, this, _1);
             options.feedback_callback = std::bind(&ArucoGraspNode::move_feedback, this, _1, _2);
             options.result_callback = std::bind(&ArucoGraspNode::move_result, this, _1);
+            move_pending_ = true;   // until ros2_kdl_node accepts or rejects it
             move_client_->async_send_goal(goal, options);
             RCLCPP_INFO(get_logger(), "Goal sent: [%.4f, %.4f, %.4f]",
                         goal_frame.p.x(), goal_frame.p.y(), goal_frame.p.z());
@@ -194,11 +208,16 @@ class ArucoGraspNode : public rclcpp::Node
 
         // ros2_kdl_node accepted or rejected the motion
         void move_response(const GoalHandleMoveArm::SharedPtr & goal_handle){
+            move_pending_ = false;
             if (!goal_handle){
                 if (step_handle_) finish_step(Outcome::kAborted, "arm goal rejected by ros2_kdl_node (see its log)");
                 return;
             }
             move_handle_ = goal_handle;
+            // step canceled while the goal was on its way: cancel the motion too
+            if (step_handle_ && step_handle_->is_canceling()){
+                move_client_->async_cancel_goal(move_handle_);
+            }
         }
 
         // error of the arm motion, forwarded as feedback of the step
@@ -244,6 +263,7 @@ class ArucoGraspNode : public rclcpp::Node
             }
             step_handle_.reset();
             waiting_attach_ = false;
+            releasing_ = false;
             retry_ = false;
         }
 
@@ -400,6 +420,7 @@ class ArucoGraspNode : public rclcpp::Node
         rclcpp_action::Server<GraspStep>::SharedPtr step_server_;
         GoalHandleMoveArm::SharedPtr move_handle_;            // arm motion of the step, null if none
         std::shared_ptr<GoalHandleGraspStep> step_handle_;    // step being executed, null if none
+        rclcpp::TimerBase::SharedPtr cancelTimer_;
 
         double approach_height_, grasp_depth_, lift_height_, drop_height_, retreat_height_;
         std::vector<double> place_position_;
@@ -417,6 +438,7 @@ class ArucoGraspNode : public rclcpp::Node
         bool releasing_ = false;
         bool waiting_attach_ = false;   // attach sent, waiting for the gripper state
         bool retry_ = false;            // the wall moved during 'grasp': new approach running
+        bool move_pending_ = false;     // MoveArm goal sent, not yet accepted or rejected
         std::string side_;              // side of the deposit in the step being run (place)
 };
 

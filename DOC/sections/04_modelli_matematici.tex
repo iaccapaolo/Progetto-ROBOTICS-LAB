@@ -1,0 +1,522 @@
+\chapter{Modelli matematici}
+\label{ch:matematica}
+
+Questo capitolo raccoglie i modelli usati dal codice: frame, cinematica della
+base, cinematica e dinamica del braccio, inversione cinematica, leggi orarie,
+legge di controllo, geometria della visione, modelli della navigazione e tempi
+della simulazione. Per ognuno è indicato dove compare nel codice. La notazione
+segue quella del corso (Siciliano et al.~\cite{siciliano2009}): $S(\cdot)$ è la
+matrice antisimmetrica del prodotto vettoriale, $S(a)\,b = a \times b$
+(\fn{skew} in \file{utils.h}).
+
+\section{Frame e albero TF}
+\label{sec:m-frame}
+
+\begin{figure}[htb]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  fr/.style={draw, rounded corners, font=\scriptsize\ttfamily, inner sep=3pt},
+  arr/.style={-{Latex[length=1.6mm]}},
+  src/.style={font=\scriptsize, align=center, text=black!70}]
+  \node[fr] (map)  at (0,0)    {map};
+  \node[fr] (odom) at (0,-1.3) {odom};
+  \node[fr] (base) at (0,-2.6) {base\_link};
+  \node[fr] (foot) at (-3.6,-3.9) {base\_footprint};
+  \node[fr] (imu)  at (-1.4,-3.9) {imu\_link};
+  \node[fr] (lid)  at (1.1,-3.9) {lidar\_link};
+  \node[fr] (abl)  at (4.6,-3.9) {arm\_base\_link};
+  \node[fr] (tool) at (4.6,-5.2) {arm\_tool0};
+  \node[fr] (grip) at (2.5,-6.5) {arm\_gripper\_link};
+  \node[fr] (gp)   at (2.5,-7.6) {arm\_grasp\_point};
+  \node[fr] (cam)  at (6.8,-6.5) {arm\_camera\_link};
+  \node[fr] (opt)  at (6.8,-7.6) {arm\_camera\_optical\_frame};
+  \draw[arr] (map) -- node[src, right] {AMCL o \texttt{slam\_toolbox}} (odom);
+  \draw[arr] (odom) -- node[src, right] {EKF (\texttt{robot\_localization})} (base);
+  \draw[arr] (base) -- (foot.north);
+  \draw[arr] (base) -- (imu.north);
+  \draw[arr] (base) -- (lid.north);
+  \draw[arr] (base) -- (abl.north);
+  \draw[arr] (abl) -- node[src, right] {6 giunti} (tool);
+  \draw[arr] (tool) -- (grip.north);
+  \draw[arr] (grip) -- (gp);
+  \draw[arr] (tool) -- (cam.north);
+  \draw[arr] (cam) -- (opt);
+\end{tikzpicture}
+\caption{Albero TF ridotto ai frame usati (\texttt{lidar\_link} e
+\texttt{arm\_base\_link} sono appesi a \texttt{base\_link} attraverso i frame di
+montaggio di Clearpath). Le trasformazioni sotto \texttt{base\_link} le pubblica \texttt{robot\_state\_publisher} dall'URDF e
+dagli stati dei giunti.}
+\label{fig:tf}
+\end{figure}
+
+Il frame \texttt{map} coincide con il mondo di Gazebo, a meno di qualche centimetro, perché la mappa salvata
+è stata costruita partendo dall'origine; \texttt{base\_footprint} è la
+proiezione di \texttt{base\_link} sul suolo, usata da Nav2;
+\texttt{arm\_base\_link} è in $(0{,}25;\ 0;\ 0{,}224)$~m da \texttt{base\_link},
+con gli assi allineati, ed è il frame dei goal del braccio. La posa della base
+nella mappa è la composizione
+$T^{map}_{base} = T^{map}_{odom}\,T^{odom}_{base}$: la prima trasformazione è
+la correzione della localizzazione, che salta quando arriva una nuova stima, la
+seconda è l'odometria filtrata, continua. Per questo i comportamenti di Nav2
+che ruotano o arretrano la base sul posto lavorano in \texttt{odom}
+(\param{global\_frame} di \texttt{behavior\_server}), e il goal
+dell'allineamento laser è tenuto in \texttt{odom}.
+
+\section{Cinematica della base}
+\label{sec:m-base}
+
+Il \texttt{diff\_drive\_controller} tratta lo skid steer come un robot
+differenziale. Con $\omega_r$, $\omega_l$ le velocità angolari delle ruote di
+destra e di sinistra, $r = 0{,}1651$~m il raggio, $b = 0{,}555$~m la
+carreggiata e $k = 1{,}90$ il moltiplicatore:
+\begin{equation}
+  v = \frac{r\,(\omega_r + \omega_l)}{2}, \qquad
+  \omega = \frac{r\,(\omega_r - \omega_l)}{k\,b},
+  \qquad
+  \omega_{r,l} = \frac{v \pm \omega\,k\,b/2}{r}.
+  \label{eq:m-diff}
+\end{equation}
+La seconda relazione è quella usata per comandare le ruote da $(v, \omega)$.
+In uno skid steer le ruote slittano lateralmente quando la base ruota, e il
+robot gira meno di un differenziale ideale con la stessa carreggiata: il
+fattore $k > 1$ equivale a una carreggiata efficace più larga. Clearpath usa
+1{,}875 per il robot reale; la taratura di 1{,}90 in Gazebo è nella
+sezione~\ref{sec:od-ruote}.
+
+La posa $(x, y, \psi)$ in \texttt{odom} segue il modello dell'uniciclo,
+integrato dal controller a partire dalle velocità misurate delle ruote:
+\begin{equation}
+  \dot x = v\cos\psi, \qquad \dot y = v\sin\psi, \qquad
+  \dot\psi = \omega .
+  \label{eq:m-uniciclo}
+\end{equation}
+Il filtro di Kalman esteso che fonde queste velocità con il giroscopio è
+descritto nel capitolo~\ref{ch:odometria-base}.
+
+\section{Cinematica del braccio}
+\label{sec:m-cinematica}
+
+\subsection{Cinematica diretta}
+
+Con la convenzione di Denavit--Hartenberg usata da Universal Robots, i
+parametri dell'UR5e (da \texttt{ur\_description}) sono:
+\begin{center}\small
+\begin{tabular}{@{}cccccc@{}}
+\toprule
+Giunto $i$ & $a_i$ [m] & $d_i$ [m] & $\alpha_i$ & massa del link [kg] \\
+\midrule
+1 & 0 & 0{,}1625 & $\pi/2$ & 3{,}761 \\
+2 & $-0{,}425$ & 0 & 0 & 8{,}058 \\
+3 & $-0{,}3922$ & 0 & 0 & 2{,}846 \\
+4 & 0 & 0{,}1333 & $\pi/2$ & 1{,}370 \\
+5 & 0 & 0{,}0997 & $-\pi/2$ & 1{,}300 \\
+6 & 0 & 0{,}0996 & 0 & 0{,}365 \\
+\bottomrule
+\end{tabular}
+\end{center}
+con $A_i(q_i) = R_z(q_i)\,T_z(d_i)\,T_x(a_i)\,R_x(\alpha_i)$ e
+$T^0_6(q) = A_1 \cdots A_6$. KDL non usa i parametri DH:
+\texttt{kdl\_parser} costruisce un segmento per ogni link dell'URDF, con il
+giunto, la trasformazione fissa dell'\texttt{<origin>} e l'inerzia del link.
+Un segmento con giunto rotoidale di asse $a$ ha trasformazione
+$T_{seg}(q) = \mathrm{Rot}(a, q)\,T_{tip}$, i segmenti fissi (flangia,
+\texttt{tool0}, pinza, punto di presa) solo $T_{tip}$. Il costruttore di
+\texttt{KDLRobot} estrae dall'albero la catena tra due link dati per nome
+(\texttt{arm\_base\_link} e \texttt{arm\_grasp\_point}): sei giunti mobili. La
+cinematica diretta (\texttt{ChainFkSolverPos\_recursive}) moltiplica i
+segmenti dalla base alla punta:
+\begin{equation}
+  T_e(q) = \prod_{j} T_{seg,j}(q_j)
+  = \begin{bmatrix} R_e(q) & p_e(q) \\ 0^T & 1 \end{bmatrix}.
+\end{equation}
+Il risultato coincide con quello DH perché le due descrizioni hanno la stessa
+geometria. Nella configurazione di spawn $q_0$ il punto di presa è in
+$(0{,}492;\ 0{,}133;\ 0{,}468)$~m con $R_e = R_y(\pi)$ (calcolato e
+verificato con \texttt{tf2\_echo}).
+
+\subsection{Jacobiano}
+
+Il Jacobiano geometrico lega le velocità dei giunti alla velocità lineare e
+angolare della punta:
+\begin{equation}
+  \begin{bmatrix} \dot p_e \\ \omega_e \end{bmatrix} = J(q)\,\dot q,
+  \qquad
+  J_i = \begin{bmatrix} z_{i-1} \times (p_e - p_{i-1}) \\ z_{i-1} \end{bmatrix},
+\end{equation}
+con $z_{i-1}$ l'asse del giunto $i$ e $p_{i-1}$ un suo punto, nel frame base.
+\texttt{ChainJntToJacSolver} lo calcola con punto di riferimento sulla punta
+della catena e componenti in \texttt{arm\_base\_link}. \fn{KDLRobot::update}
+sposta poi il punto di riferimento sull'end-effector aggiunto con
+\fn{addEE}, con $v_e = v_f + \omega \times (p_e - p_f)$
+(\fn{changeRefPoint}); il nodo del braccio aggiunge l'identità, quindi
+l'end-effector è il punto di presa e la traslazione è nulla.
+\fn{update} calcola solo ciò che il controllo usa: $M$, $C\dot q$, $g$, la posa
+e questo Jacobiano.
+
+\subsection{Singolarità e portata}
+\label{sec:m-singolarita}
+
+Con la decomposizione ai valori singolari $J = U \Sigma V^T$, il valore
+singolare minimo $\sigma_{min}$ misura la distanza dalla singolarità. La
+pseudoinversa di \file{utils.h} è
+\begin{equation}
+  J\pinv = V\,\Sigma\pinv\,U^T, \qquad
+  (\Sigma\pinv)_{ii} =
+  \begin{cases} 1/\sigma_i & \sigma_i > 10^{-4} \\ 0 & \text{altrimenti;} \end{cases}
+\end{equation}
+coincide con $J^{-1}$ per $J$ quadrata non singolare, e azzerare i valori
+singolari piccoli evita l'esplosione esattamente in singolarità ma non vicino,
+dove $1/\sigma_i$ resta grande. Le pose del braccio sono quindi scelte lontano
+dalle singolarità (valori calcolati dall'URDF):
+\begin{itemize}
+  \item braccio dritto verso l'alto, la posa di default della macro UR:
+        gomito a 0, catena stesa, $\sigma_{min} = 0$;
+  \item configurazione di spawn $q_0$, gomito a $90^\circ$ e pinza in basso:
+        $\sigma_{min} \approx 0{,}22$;
+  \item posa di trasporto: punto di presa in $x = 0{,}40$~m invece di
+        $0{,}25$, perché con $x = 0{,}25$ il centro del polso cade quasi
+        sull'asse della spalla (singolarità di spalla).
+\end{itemize}
+La singolarità di gomito ($q_3 = 0$) è anche il limite della portata: i
+0{,}85~m dichiarati per l'UR5e corrispondono al braccio steso. Per questo il
+nodo rifiuta i goal a più di \param{max\_reach} = 0{,}80~m dall'origine di
+\texttt{arm\_base\_link}: in una prova della fase 2c un goal a 1{,}28~m aveva
+portato il riferimento fino alla singolarità, da cui il braccio non era più
+tornato indietro.
+
+\section{Inversione cinematica ad anello chiuso}
+\label{sec:m-clik}
+
+Con $p_d$, $R_d$ la posa desiderata e $p_e$, $R_e$ quella calcolata sulla
+configurazione \emph{misurata} $q$, gli errori sono
+\begin{equation}
+  e_p = p_d - p_e, \qquad
+  e_o = \tfrac12 \sum_{i=1}^{3} r_{e,i} \times r_{d,i},
+  \label{eq:m-errori}
+\end{equation}
+con $r_{d,i}$ ed $r_{e,i}$ le colonne di $R_d$ ed $R_e$
+(\fn{computeLinearError}, \fn{computeOrientationError}). Se
+$R_d R_e^T = \mathrm{Rot}(u, \varphi)$, allora $e_o = u\sin\varphi$: per errori
+piccoli è l'asse dell'errore per l'angolo, nel frame base. Il riferimento di
+velocità dei giunti è
+\begin{equation}
+  \dot q_d = J\pinv(q)
+  \begin{bmatrix} \dot p_d + K_p\,e_p \\ \omega_d + K_o\,e_o \end{bmatrix},
+  \qquad K_p = K_o = 10~\text{s}^{-1}.
+  \label{eq:m-clik}
+\end{equation}
+Per la posizione, con $J$ non singolare, $\dot p_e = \dot p_d + K_p e_p$ e
+quindi $\dot e_p = -K_p e_p$: l'errore cinematico decade con costante di tempo
+$1/K_p = 0{,}1$~s. Per l'orientamento la derivata esatta dell'errore è
+$\dot e_o = L^T\omega_d - L\,\omega_e$, con
+$L = -\tfrac12 \sum_i S(r_{d,i})\,S(r_{e,i})$; poiché $L \to I$ per errore
+nullo, la~\eqref{eq:m-clik} è l'approssimazione della legge del libro per
+errori piccoli, che qui restano sotto il milliradiante perché $R_d$ è
+interpolato con continuità. $K_o = K_p$ fa decadere i due errori con la stessa
+costante di tempo.
+
+Calcolare $J$ e la posa sulla configurazione misurata, come nel nodo del corso,
+e non su $q_d$ come nella formulazione classica, fa correggere alla CLIK anche
+l'errore di inseguimento della dinamica. Il confronto è stato misurato nella
+fase 2c: con la base ferma i due schemi danno lo stesso errore massimo
+(0{,}10~mm), con la base che parte a 0{,}8~m/s in curva durante il moto
+l'errore finale è 0{,}08~mm con $q$ misurata e 3{,}8~mm con $q_d$.
+
+\paragraph{Discretizzazione.} A ogni passo $k$, con periodo $\Delta t_k$ preso
+dai timbri temporali degli stati dei giunti (sezione~\ref{sec:m-tempi}), il nodo calcola
+$\dot q_d^{k+1}$ con la~\eqref{eq:m-clik} e aggiorna i riferimenti:
+\begin{equation}
+  \ddot q_d^{k+1} = \frac{\dot q_d^{k+1} - \dot q_d^{k}}{\Delta t_k}, \qquad
+  q_d^{k+1} = q_d^{k} + \dot q_d^{k+1}\,\Delta t_k ,
+  \label{eq:m-integra}
+\end{equation}
+cioè Eulero semi-implicito per la posizione e differenza all'indietro per
+l'accelerazione. $\dot q_d$ è generato numericamente dal modello, quindi la
+differenza finita non amplifica rumore di misura.
+
+\section{Traiettoria e leggi orarie}
+\label{sec:m-leggi}
+
+Il moto è parametrizzato dall'ascissa normalizzata $s(t) \in [0, 1]$ con
+durata $T$ (\param{traj\_duration} = 1~s). \texttt{KDLPlanner} offre due leggi
+orarie.
+
+\paragraph{Trapezoidale} (\fn{trapezoidal\_vel}), con tempo di accelerazione
+$t_c$ (\param{acc\_duration} = 0{,}2~s):
+\begin{equation}
+  \ddot s_c = \frac{1}{t_c\,(T - t_c)}, \qquad
+  s(t) =
+  \begin{cases}
+    \tfrac12\,\ddot s_c\, t^2 & 0 \le t \le t_c \\[2pt]
+    \ddot s_c\, t_c \left(t - \tfrac{t_c}{2}\right) & t_c < t \le T - t_c \\[2pt]
+    1 - \tfrac12\,\ddot s_c\,(T - t)^2 & T - t_c < t \le T .
+  \end{cases}
+\end{equation}
+Il codice scrive $\ddot s_c = -1/(t_c^2 - T t_c)$, la stessa quantità. La
+legge è definita per $0 < t_c \le T/2$, ed è il controllo che il nodo fa
+all'avvio. La velocità massima è $\dot s_{max} = \ddot s_c t_c = 1/(T - t_c)
+= 1{,}25~\text{s}^{-1}$: un $t_c$ più breve la abbassa. Il valore di 0{,}2~s
+tiene le velocità dei giunti sotto il limite dell'UR5e ($\pi$~rad/s): con
+0{,}25~s il moto dal deposito alla posa di osservazione richiederebbe
+3{,}2~rad/s.
+
+\paragraph{Cubica} (\fn{cubic\_polynomial}):
+\begin{equation}
+  s(t) = 3\Big(\frac{t}{T}\Big)^2 - 2\Big(\frac{t}{T}\Big)^3, \qquad
+  \dot s = \frac{6t}{T^2} - \frac{6t^2}{T^3}, \qquad
+  \ddot s = \frac{6}{T^2} - \frac{12t}{T^3},
+\end{equation}
+con velocità nulla agli estremi, velocità massima $1{,}5/T$ a metà e
+accelerazione a gradino solo all'inizio e alla fine.
+
+\paragraph{Retta} (\fn{compute\_linear\_trajectory}):
+\begin{equation}
+  p_d = p_i + s\,(p_f - p_i), \qquad
+  \dot p_d = \dot s\,(p_f - p_i), \qquad
+  \ddot p_d = \ddot s\,(p_f - p_i).
+\end{equation}
+La retta è il percorso più prevedibile per avvicinarsi al muro: la pinza
+percorre il segmento più corto senza deviazioni laterali, cosa che
+un'interpolazione nello spazio dei giunti non garantisce.
+
+\paragraph{Orientamento con asse fisso.} \label{sec:m-orient}
+All'inizio del moto, con $R_i$ l'orientamento attuale e $R_f$ quello del goal,
+la rotazione relativa $R_{rel} = R_i^T R_f$ dà asse $r$ (nel frame $R_i$) e
+angolo $\theta \in [0, \pi]$ (\fn{KDL::Rotation::GetRotAngle}):
+\begin{equation}
+  \theta = \arccos\frac{\mathrm{tr}(R_{rel}) - 1}{2}, \qquad
+  r = \frac{1}{2\sin\theta}
+  \begin{bmatrix} R_{32} - R_{23} \\ R_{13} - R_{31} \\ R_{21} - R_{12} \end{bmatrix}.
+\end{equation}
+Con la stessa $s(t)$ della posizione:
+\begin{equation}
+  R_d(t) = R_i\,\mathrm{Rot}\big(r,\ s(t)\,\theta\big), \qquad
+  \omega_d(t) = \dot s(t)\,\theta\,R_i\,r ,
+\end{equation}
+dove $\mathrm{Rot}(r, \cdot)$ è la formula di Rodrigues. La velocità angolare
+segue da $\dot R_d = R_i S(r)\,\dot s\theta\,\mathrm{Rot}(r, s\theta)
+= S(R_i r)\,\dot s\theta\,R_d$ e dal confronto con $\dot R_d = S(\omega_d)R_d$;
+il prodotto $R_i r$ porta l'asse nel frame base, quello del Jacobiano.
+L'asse è costante, quindi la rotazione è la più corta, e per $s = 1$ si ha
+$R_d = R_f$. Posizione e orientamento partono e arrivano insieme, con velocità
+nulla agli estremi.
+
+\paragraph{Quaternioni.} Il goal arriva come quaternione unitario
+$(x, y, z, w) = (u\sin\tfrac{\varphi}{2},\ \cos\tfrac{\varphi}{2})$, che
+\fn{KDL::Rotation::Quaternion} converte nella matrice di rotazione. La pinza
+rivolta in basso è $R_y(\pi)$, quaternione $(0, 1, 0, 0)$; una rotazione
+$\psi$ attorno alla verticale si compone a sinistra:
+\begin{equation}
+  R = R_z(\psi)\,R_y(\pi)
+  \quad\Rightarrow\quad
+  q = \Big(-\sin\tfrac{\psi}{2},\ \cos\tfrac{\psi}{2},\ 0,\ 0\Big).
+\end{equation}
+
+\section{Dinamica del braccio e carico}
+\label{sec:m-dinamica}
+
+Il modello dinamico del braccio a base fissa è
+\begin{equation}
+  M(q)\,\ddot q + C(q, \dot q)\,\dot q + g(q) = \tau ,
+\end{equation}
+con $M$ simmetrica definita positiva. KDL calcola i termini con algoritmi
+ricorsivi sulla catena, in \fn{KDLRobot::update} a ogni passo:
+\begin{itemize}
+  \item $M(q)$ con l'algoritmo dei corpi rigidi composti
+        (\fn{ChainDynParam::JntToMass});
+  \item $C(q, \dot q)\dot q$ e $g(q)$ con Newton--Euler ricorsivo
+        (\fn{JntToCoriolis}, \fn{JntToGravity}), con la gravità
+        $(0, 0, -9{,}81)$~m/s$^2$ in \texttt{arm\_base\_link}.
+\end{itemize}
+Masse e inerzie sono quelle dell'URDF simulato da Gazebo, quindi il modello
+coincide con il robot simulato. Le coppie di gravità calcolate valgono circa 0
+con il braccio verticale e 61{,}6~N\,m sulla spalla con il braccio orizzontale,
+coerenti con masse e lunghezze dell'UR5e. Il modello trascura attriti e
+smorzamenti dei giunti e il moto della base: la gravità è supposta verticale in
+\texttt{arm\_base\_link} (suolo piano) e le accelerazioni della base agiscono
+sul braccio come un disturbo, recuperato dal termine PD della legge di
+controllo.
+
+\subsection{Inerzie}
+\label{sec:m-inerzia}
+
+\texttt{KDL::RigidBodyInertia(m, c, I\_c)} descrive un corpo con massa $m$,
+baricentro $c$ e tensore $I_c$ attorno al baricentro, espressi nel frame del
+segmento, e memorizza l'inerzia riferita all'origine del frame (teorema di
+Steiner):
+\begin{equation}
+  I_o = I_c + m\,S(c)^T S(c).
+\end{equation}
+Due corpi nello stesso frame si sommano componente per componente: è ciò che
+fa \fn{setPayload}, che assegna all'ultimo segmento l'inerzia originale più
+quella del carico.
+
+Il muro è una scatola piena $a \times b \times h = 0{,}10 \times 0{,}40 \times
+0{,}35$~m di 1~kg:
+\begin{equation}
+  I_{xx} = \tfrac{m(b^2 + h^2)}{12} = 0{,}0235, \quad
+  I_{yy} = \tfrac{m(a^2 + h^2)}{12} = 0{,}0110, \quad
+  I_{zz} = \tfrac{m(a^2 + b^2)}{12} = 0{,}0142~\text{kg\,m}^2 .
+\end{equation}
+Nel frame del punto di presa, che tocca la sommità della piastra con $z$ verso il
+muro, il baricentro è in $c = (0;\ 0;\ 0{,}18)$~m (0{,}1775~m dal centro del
+muro al centro della piastra, più metà del suo spessore). Con la pinza
+allineata agli assi del muro l'inerzia resta diagonale e, riferita al punto di
+presa, vale
+\begin{equation}
+  I_o = \mathrm{diag}\big(0{,}0235 + 0{,}18^2,\ 0{,}0110 + 0{,}18^2,\
+  0{,}0142\big) = \mathrm{diag}(0{,}0559;\ 0{,}0434;\ 0{,}0142)~\text{kg\,m}^2 .
+\end{equation}
+L'asse del polso~3 coincide con $z$ della pinza e passa per il baricentro: il
+muro gli aggiunge 0{,}0142~kg\,m$^2$, circa 70 volte l'inerzia del polso senza
+carico ($\approx 0{,}0002$~kg\,m$^2$).
+
+\section{Legge di controllo}
+\label{sec:m-controllo}
+
+\fn{KDLController::idCntr} è la dinamica inversa nello spazio dei giunti:
+\begin{equation}
+  \tau = \hat M(q)\big(\ddot q_d + K_d\,(\dot q_d - \dot q) + K_p\,(q_d - q)\big)
+       + \hat C(q, \dot q)\,\dot q + \hat g(q),
+  \label{eq:m-idcntr}
+\end{equation}
+dove il cappello indica il modello KDL. Con il modello esatto, sostituendo nel
+modello dinamico resta $M(\ddot e + K_d\dot e + K_p e) = 0$, $e = q_d - q$:
+\begin{equation}
+  \ddot e + K_d\,\dot e + K_p\,e = 0 ,
+\end{equation}
+lineare e disaccoppiata giunto per giunto. Con \param{Kp\_joint} = 100 e
+\param{Kd\_joint} = 20, $\omega_n = \sqrt{K_p} = 10$~rad/s e
+$\zeta = K_d/(2\omega_n) = 1$: lo smorzamento critico riporta l'errore a zero
+senza oscillazioni, e $\omega_n$ è molto al di sotto della frequenza del loop
+(333~Hz). Il termine $\hat M \ddot q_d$ fa accelerare il braccio insieme al
+riferimento, senza aspettare che si formi un errore.
+
+\paragraph{Errore di modello.} \label{sec:m-errmod}
+Se l'inerzia del modello è sbagliata, per esempio perché manca il muro tenuto
+dalla pinza, per un solo giunto con inerzia vera $M$ e del modello $\hat M$ e i
+termini non lineari compensati:
+\begin{equation}
+  \ddot e + \frac{\hat M}{M}K_d\,\dot e + \frac{\hat M}{M}K_p\,e
+  = \Big(1 - \frac{\hat M}{M}\Big)\ddot q_d ,
+  \qquad
+  \omega_n' = \sqrt{\tfrac{\hat M}{M}K_p}, \quad
+  \zeta' = \frac{\hat M K_d}{2 M \omega_n'} .
+\end{equation}
+Per il polso~3 con il muro, $\hat M/M \approx 0{,}0002/0{,}014 \approx 0{,}014$:
+$\omega_n' \approx 1{,}2$~rad/s e $\zeta' \approx 0{,}12$, un'oscillazione
+lenta e poco smorzata, forzata dall'accelerazione del riferimento. È il motivo
+per cui il carico entra nel modello quando il muro è agganciato
+(sezione~\ref{sec:carico}).
+
+\section{Geometria della visione}
+\label{sec:m-visione}
+
+\paragraph{Pinhole.} La telecamera simulata segue il modello pinhole senza
+distorsione. Un punto $(X, Y, Z)$ nel frame ottico si proietta nel pixel
+\begin{equation}
+  \begin{bmatrix} u \\ v \\ 1 \end{bmatrix}
+  = \frac{1}{Z}\,K \begin{bmatrix} X \\ Y \\ Z \end{bmatrix}, \qquad
+  K = \begin{bmatrix} f_x & 0 & c_x \\ 0 & f_y & c_y \\ 0 & 0 & 1 \end{bmatrix},
+\end{equation}
+con $K$ pubblicata in \topic{/arm/camera/camera\_info}. Per un'immagine larga
+$W = 320$ pixel con campo orizzontale $\alpha = 1{,}204$~rad,
+$f_x = (W/2)/\tan(\alpha/2) \approx 233$ pixel. Un segmento di lunghezza $L$
+a distanza $Z$, parallelo all'immagine, appare lungo $f_x L/Z$ pixel: un
+marker di 8~cm a 0{,}4~m occupa circa 47 pixel.
+
+\paragraph{Retroproiezione della profondità.} L'immagine di profondità dà per
+ogni pixel la coordinata $Z$ lungo l'asse ottico. \texttt{wall\_detector\_node}
+calcola una volta sola, da \topic{/arm/camera/camera\_info}, il raggio di ogni pixel
+(\fn{projectPixelTo3dRay} di \texttt{image\_geometry}) e a ogni immagine
+scala il raggio per la profondità:
+\begin{equation}
+  P(u, v) = Z(u, v)
+  \begin{bmatrix} (u - c_x)/f_x \\ (v - c_y)/f_y \\ 1 \end{bmatrix},
+  \qquad
+  P^{ref} = T^{ref}_{opt}(t)\,P ,
+\end{equation}
+dove $T^{ref}_{opt}(t)$ è la posa del frame ottico in \texttt{arm\_base\_link}
+all'istante dell'immagine, letta da TF. Due pixel vicini a distanza $Z$ sono
+lontani circa $Z/f_x$ nello spazio: il nodo usa questa spaziatura per
+scegliere la risoluzione dei suoi controlli.
+
+\paragraph{Posa del marker.} \texttt{aruco\_ros} trova i quattro angoli del
+marker, di coordinate note $P_i = (\pm L/2, \pm L/2, 0)$ nel suo frame, e
+ricava la posa $(R, t)$ che minimizza l'errore di riproiezione
+$\sum_i \|(u_i, v_i) - \pi(K(RP_i + t))\|^2$ (problema
+\emph{Perspective-n-Point}). La posa nel frame del braccio è la composizione
+$T^{base}_{marker} = T^{base}_{opt}(q)\,T^{opt}_{marker}$, con
+$T^{base}_{opt}(q)$ la cinematica diretta fino al frame ottico calcolata da
+\texttt{robot\_state\_publisher} sui giunti misurati. La distanza stimata
+scala con il lato dichiarato del marker (\param{marker\_size} = 0{,}08~m).
+
+\section{Modelli della navigazione}
+\label{sec:m-navigazione}
+
+\paragraph{Localizzazione Monte Carlo (AMCL).} La credenza sulla posa è un
+insieme di particelle $x^{[k]}$ con pesi $w^{[k]}$, da 50 a 500, numero
+adattato con il criterio KLD. A ogni aggiornamento:
+\begin{enumerate}[nosep]
+  \item \textbf{predizione}: ogni particella si muove con l'incremento
+        dell'odometria $(\delta_{rot1}, \delta_{trans}, \delta_{rot2})$ più un
+        rumore la cui varianza cresce con il moto (modello differenziale);
+  \item \textbf{correzione}: il peso è la verosimiglianza della scansione,
+        $w^{[k]} \propto p(z \mid x^{[k]}, m)$; nel modello
+        \texttt{likelihood\_field} ogni raggio, proiettato dalla particella,
+        contribuisce con
+        $z_{hit}\,e^{-d^2/2\sigma_{hit}^2} + z_{rand}/z_{max}$, con $d$ la
+        distanza del punto dall'ostacolo più vicino della mappa;
+  \item \textbf{ricampionamento} con probabilità proporzionale al peso.
+\end{enumerate}
+In \file{navigation.yaml}: \param{sigma\_hit} = 0{,}9~m, portata 10~m, e
+aggiornamenti solo dopo \param{update\_min\_d} = 0{,}2~m o
+\param{update\_min\_a} = 0{,}3~rad di moto. La posa iniziale è $(0, 0, 0)$,
+perché la mappa salvata è allineata al mondo e il robot nasce nell'origine.
+
+\paragraph{Costmap.} La costmap è una griglia di costi $c \in [0, 254]$: 254
+ostacolo, 253 cella in cui il centro del robot farebbe toccare l'ostacolo
+(entro il raggio inscritto dell'impronta, $r_{ins} = 0{,}34 + 0{,}03$~m di
+\param{footprint\_padding}), poi un costo che decresce con la distanza:
+\begin{equation}
+  c(d) = 252\, e^{-\alpha\,(d - r_{ins})}, \qquad r_{ins} < d \le r_{infl},
+\end{equation}
+con $\alpha$ = \param{cost\_scaling\_factor} (1 nella costmap locale, 2 nella
+globale) e $r_{infl}$ = \param{inflation\_radius} = 0{,}55~m. NavFn
+(Dijkstra) tratta come ostacolo le celle da 253 in su e minimizza la somma dei
+costi, quindi il percorso resta lontano dalle pareti; con
+\param{allow\_unknown} attraversa anche lo spazio sconosciuto, come in Basiri
+et al.~\cite{basiri2021}. Una porta di 1{,}4~m lascia al centro del robot
+circa 0{,}33~m per lato oltre il raggio inscritto; con il muro ruotato nella
+porta i varchi ai lati sono più stretti di $2 r_{ins}$ e il passaggio è
+chiuso. Dimensioni e risoluzioni delle due costmap sono nella
+sezione~\ref{sec:nav-nav2}.
+
+\section{Tempi della simulazione}
+\label{sec:m-tempi}
+
+\begin{itemize}
+  \item \textbf{Fisica.} Gazebo integra con passo di 3~ms in tutti i mondi,
+        fattore di tempo reale 1. Con 1~ms la simulazione andava a 0{,}4 volte
+        il tempo reale; con 2~ms a 0{,}75--1{,}0 nei mondi semplici ma a circa
+        0{,}5 nel mondo \texttt{warehouse} con la missione e le interfacce
+        grafiche (misurato).
+  \item \textbf{Controller.} Il plugin chiama il \texttt{controller\_manager}
+        al massimo una volta per passo, quando dall'ultima chiamata è passato
+        almeno il periodo di 2~ms (500~Hz). Con passi di 3~ms la condizione
+        vale sempre: i controller girano a ogni passo, cioè a 333~Hz di tempo
+        simulato, e gli stati dei giunti escono a 333~Hz. Le coppie restano
+        costanti fino al passo successivo (mantenitore di ordine zero).
+  \item \textbf{Loop di coppia.} Lo stato esce al passo $k$, il nodo calcola
+        $\tau$ e la pubblica, e la coppia è applicata al primo ciclo successivo
+        in cui è arrivata: almeno un passo, 3~ms, di ritardo.
+  \item \textbf{Periodo del controllo del braccio.} Il nodo esegue un passo per
+        ogni messaggio dei giunti, con
+        $\Delta t_k = \min(t_k - t_{k-1},\ 5\,\Delta t_{nom})$ dai timbri temporali, dove
+        $\Delta t_{nom} = T/N = 1/333$~s (\param{traj\_duration} /
+        \param{trajectory\_len}). Il tempo della traiettoria è quindi tempo
+        simulato: un moto dura sempre 1~s simulato, anche se Gazebo va più
+        lento del tempo reale.
+  \item \textbf{Altri ritmi.} Lidar e telecamera 10~Hz, IMU 100~Hz, odometria
+        delle ruote e EKF 50~Hz, controller di Nav2 10~Hz.
+\end{itemize}
