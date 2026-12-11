@@ -133,8 +133,16 @@ def launch_setup(context, pkg_share):
         parameters=[os.path.join(pkg_share, 'config', 'localization.yaml')],
         remappings=[('odometry/filtered', '/platform/odom/filtered')],
     )
-    
 
+    # Velocity commands of the base: Nav2, laser alignment and keyboard on their own topics, the one with the highest
+    # priority to the wheel controller (config/twist_mux.yaml)
+    twist_mux = Node(
+        package='twist_mux',
+        executable='twist_mux',
+        parameters=[os.path.join(pkg_share, 'config', 'twist_mux.yaml')],
+        remappings=[('cmd_vel_out', '/platform/cmd_vel_unstamped')],
+        output='screen',
+    )
 
     # Once the robot is in Gazebo: controllers configured, walls detached from the gripper, then the simulation starts
     start_simulation = Node(
@@ -158,5 +166,6 @@ def launch_setup(context, pkg_share):
         gripper_bridge,
         magnet_gripper,
         ekf_node,
+        twist_mux,
         start_after_spawn,
     ]

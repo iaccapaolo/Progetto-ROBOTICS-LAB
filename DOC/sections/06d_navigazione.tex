@@ -4,9 +4,10 @@
 La fase 4 porta la base davanti al muro. Il pacchetto
 \texttt{husky\_ur\_navigation} segue il pacchetto del corso
 \texttt{ros2\_fra2mo}: stessi launch, stessi file di parametri e stesse viste
-RViz, adattati a frame e topic dell'Husky. I nodi nuovi sono tre:
-\texttt{cmd\_vel\_relay.py}, \texttt{blocked\_passage.py} (da
-\file{reach\_goal.py} del corso) e \texttt{laser\_align\_node}.
+RViz, adattati a frame e topic dell'Husky. I nodi nuovi sono due:
+\texttt{blocked\_passage.py} (da \file{reach\_goal.py} del corso) e
+\texttt{laser\_align\_node}; i comandi arrivano alla base attraverso
+\texttt{twist\_mux}.
 
 \begin{center}
 \begin{tabularx}{\textwidth}{lX}
@@ -215,27 +216,42 @@ costmap & impronta rettangolare dell'Husky invece del raggio di 0{,}11~m; \textt
         dell'allineamento con il laser.
 \end{itemize}
 
-\paragraph{Il ponte dei comandi.} Nella catena di Nav2 il
+\paragraph{Le sorgenti dei comandi.} Nella catena di Nav2 il
 \texttt{controller\_server} pubblica su \topic{/cmd\_vel\_nav}, il
 \texttt{velocity\_smoother} limita velocit\`a e accelerazioni e pubblica su
 \topic{/cmd\_vel}; anche il \texttt{behavior\_server} (rotazioni e
 retromarce di recupero) pubblica su \topic{/cmd\_vel}. Il
-\texttt{diff\_drive\_controller} ascolta \topic{/platform/cmd\_vel\_unstamped}.
-\texttt{cmd\_vel\_relay.py} ripubblica i messaggi identici, perch\'e il tipo
-\`e lo stesso (\texttt{geometry\_msgs/Twist}, \texttt{use\_stamped\_vel:
-false}):
-\begin{lstlisting}[language=Python]
-self.publisher = self.create_publisher(Twist, '/platform/cmd_vel_unstamped', 10)
-self.subscription = self.create_subscription(Twist, '/cmd_vel', self.relay, 10)
-
-def relay(self, msg):
-    self.publisher.publish(msg)
-\end{lstlisting}
-I nomi \topic{/cmd\_vel\_nav} e \topic{/cmd\_vel} sono fissati dentro il
-launch di \texttt{nav2\_bringup}, incluso cos\`i com'\`e. Alternative:
-\texttt{topic\_tools relay} (un pacchetto in pi\`u), un \texttt{SetRemap}
-attorno all'inclusione (incerto con i nodi composti di Nav2 in Humble),
-\texttt{twist\_mux} per scegliere tra pi\`u sorgenti.
+\texttt{diff\_drive\_controller} ascolta \topic{/platform/cmd\_vel\_unstamped}
+(\texttt{geometry\_msgs/Twist}, \texttt{use\_stamped\_vel: false}). Oltre a
+Nav2 comandano la base \texttt{laser\_align\_node} e, a mano,
+\texttt{teleop\_twist\_keyboard}. Ogni sorgente pubblica sul proprio topic e
+\texttt{twist\_mux}, avviato con la simulazione
+(\file{husky\_ur\_description/config/twist\_mux.yaml}), inoltra al
+controllore il comando della sorgente con la priorit\`a pi\`u alta tra quelle
+che hanno pubblicato negli ultimi 0{,}5~s:
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+Sorgente & Topic & Priorit\`a \\
+\midrule
+tastiera & \topic{/platform/cmd\_vel\_teleop} & 100 \\
+allineamento & \topic{/platform/cmd\_vel\_align} & 50 \\
+Nav2 & \topic{/cmd\_vel} & 10 \\
+\bottomrule
+\end{tabular}
+\end{center}
+La tastiera permette di riprendere la base a mano in qualunque momento, anche
+durante una missione. L'allineamento sta sopra Nav2 perch\'e parte appena la
+navigazione \`e stata annullata, e una manovra di Nav2 ancora in corso non deve
+disturbarlo. Una sorgente che smette di pubblicare perde il controllo dopo
+0{,}5~s, cinque periodi del pi\`u lento tra Nav2 (10--20~Hz) e
+l'allineamento (10~Hz, la frequenza della scansione). I nomi
+\topic{/cmd\_vel\_nav} e \topic{/cmd\_vel} sono fissati dentro il launch di
+\texttt{nav2\_bringup}, incluso cos\`i com'\`e: \topic{/cmd\_vel} diventa
+direttamente l'ingresso di Nav2. Nelle prime versioni un nodo ripubblicava
+\topic{/cmd\_vel} sul topic della base, e le sorgenti non si sovrapponevano
+solo perch\'e il coordinatore annulla la navigazione prima
+dell'allineamento.
 
 \paragraph{Uso.} Il goal si manda con ``Nav2 Goal'' in RViz o con
 \begin{lstlisting}[language=bash]
@@ -395,9 +411,9 @@ il marker: per questo la posa di osservazione \`e a 40~cm
 (sezione~\ref{sec:braccio-nav}). Nella fase 5 la distanza lungo la normale
 \`e corretta da una terza fase, entro 2~cm (sezione~\ref{sec:alignbase}).
 
-Il nodo pubblica direttamente sul topic della base, come
-\texttt{teleop\_twist\_keyboard}: a navigazione ferma Nav2 non pubblica pi\`u,
-quindi le due sorgenti non si sovrappongono. Se il nodo si blocca, il
+Il nodo pubblica sul proprio ingresso di \texttt{twist\_mux}, con priorit\`a
+pi\`u alta di Nav2 e pi\`u bassa della tastiera. Se il nodo si blocca,
+\texttt{twist\_mux} smette di inoltrare i suoi comandi dopo 0{,}5~s e il
 \texttt{diff\_drive\_controller} ferma la base dopo \texttt{cmd\_vel\_timeout}.
 
 \textbf{Limiti.} Con il muro visto di sbieco il lidar vede anche qualche punto

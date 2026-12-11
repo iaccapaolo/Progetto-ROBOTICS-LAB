@@ -107,7 +107,6 @@ I percorsi che iniziano con \file{urdf/}, \file{config/}, \file{launch/} o
   \item \nuovo{} \file{maps/arena.pgm}, \file{arena.yaml}: mappa dell'arena
   \item \nuovo{} \file{config/navigation.yaml}, \file{rviz/navigation.rviz}: parametri e vista di AMCL e Nav2
   \item \nuovo{} \file{launch/husky\_navigation.launch.py}: AMCL e Nav2
-  \item \nuovo{} \file{scripts/cmd\_vel\_relay.py}: ponte dei comandi di Nav2
   \item \nuovo{} \file{scripts/blocked\_passage.py}: goal con rilevamento del passaggio bloccato
   \item \nuovo{} \file{src/laser\_align\_node.cpp}: allineamento con il lidar
   \item \modif{} \file{ros2\_kdl\_node.cpp}: parametro \texttt{initial\_motion}, primo moto facoltativo
@@ -187,7 +186,7 @@ I percorsi che iniziano con \file{urdf/}, \file{config/}, \file{launch/} o
   \item \modif{} \file{gripper.urdf.xacro}, \file{husky\_ur.urdf.xacro}, \file{gazebo.launch.py}: un giunto per ogni muro \texttt{wall\_N} del mondo
   \item \modif{} \file{sensors.urdf.xacro}: telecamera a $320 \times 240$ e 10~Hz
   \item \modif{} \file{worlds/*.sdf}: passo della fisica di 3~ms; \file{office.sdf} con due muri
-  \item \nuovo{} \file{worlds/office\_test.sdf}, \file{worlds/warehouse.sdf}: blocco grigio; deposito con tre muri
+  \item \nuovo{} \file{worlds/office\_test.sdf}, \file{worlds/warehouse.sdf}: blocco grigio; capannone con tre muri
   \item \nuovo{} \file{models/} (arredi): modelli di Gazebo Fuel adattati
   \item \modif{} \file{wall\_detector\_node.cpp}, \file{husky\_ur\_kdl.launch.py}: colore dei punti, immagine a colori
   \item \modif{} \file{GraspStep.action}, \file{aruco\_grasp\_node.cpp}: campo \texttt{side}, deposito a destra
@@ -195,4 +194,15 @@ I percorsi che iniziano con \file{urdf/}, \file{config/}, \file{launch/} o
   \item \modif{} \file{laser\_align\_node.cpp}: tratti della scansione divisi negli spigoli
   \item \modif{} \file{navigation.yaml}: punto inseguito pi\`u vicino
   \item \modif{} \file{kdl\_param.yaml}: moti di 1~s, \texttt{trajectory\_len} 333
+\end{itemize}
+
+\section*{Comandi della base con \texttt{twist\_mux}}
+\begin{itemize}
+  \item \nuovo{} \file{config/twist\_mux.yaml}, \modif{} \file{gazebo.launch.py}: sorgenti dei comandi della base con priorit\`a
+  \item \modif{} \file{mission.launch.py}, \file{husky\_navigation.launch.py}: \texttt{laser\_align\_node} sul proprio ingresso; tolto \file{cmd\_vel\_relay.py}
+\end{itemize}
+
+\section*{Verifica della presa}
+\begin{itemize}
+  \item \modif{} \file{mission\_coordinator.py}: verifica con il lidar dopo \texttt{lift} (\texttt{lift\_check\_distance}), presa ripetuta
 \end{itemize}

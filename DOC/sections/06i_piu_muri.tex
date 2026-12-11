@@ -174,6 +174,28 @@ se non \`e sul percorso: i mondi sono disegnati di conseguenza. Con la mappa
 salvata (\texttt{obstacle\_check: map}) \`e previsto un solo ostacolo nuovo
 alla volta.
 
+\paragraph{Verifica dopo il sollevamento.}\label{sec:verifica-presa} I controlli prima
+dell'\texttt{attach} sono geometrici: dicono che la pinza \`e sulla piastra,
+non che il muro sia agganciato. Dopo \texttt{lift} il coordinatore controlla
+con il lidar, un sensore diverso da quello che ha guidato la presa. Il piano
+di scansione \`e a 0{,}22~m da terra e il muro sollevato di 0{,}35~m ne esce:
+\begin{itemize}
+  \item prima della presa memorizza la faccia del muro nella scansione, il
+        segmento pi\`u vicino al punto a 0{,}75~m davanti alla base (la base non
+        si muove fino al deposito);
+  \item dopo \texttt{lift} aspetta una scansione successiva e cerca un
+        segmento entro 10~cm (\texttt{lift\_check\_distance}) da quella
+        faccia;
+  \item se c'\`e, il muro \`e rimasto a terra: il coordinatore manda lo
+        sgancio a \file{magnet\_gripper.py} (ignorato se la pinza non tiene
+        nulla), riporta il braccio nella posa di osservazione e ripete
+        \texttt{approach}, \texttt{grasp}, \texttt{attach} e \texttt{lift},
+        fino a \texttt{retries} (3) volte.
+\end{itemize}
+Lo stesso ciclo ripete la presa se \texttt{attach} o \texttt{lift}
+falliscono. Senza la faccia nella scansione prima della presa il controllo
+viene saltato, con un avviso.
+
 \section{Pinza con pi\`u muri}
 
 Un \texttt{DetachableJoint} di Gazebo collega un link del robot a un modello
@@ -272,4 +294,5 @@ quel muro va posato a destra.
 dall'ingombro usato da Nav2, a pi\`u di 0{,}7~m da terra. Nei mondi con pareti
 di 0{,}5~m \`e sopra gli ostacoli; nel mondo \texttt{warehouse}, con pareti e
 scaffali alti, lo
-sbalzo non \`e protetto dalle mappe dei costi.
+sbalzo non \`e protetto dalle mappe dei costi. Un ingombro di Nav2 con un naso davanti per il
+braccio \`e stato provato e tolto (capitolo~\ref{ch:sviluppi}).

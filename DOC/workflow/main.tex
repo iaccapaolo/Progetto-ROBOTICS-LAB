@@ -89,10 +89,11 @@ File & Ruolo \\
 \file{urdf/gripper.urdf.xacro} & piastra della pinza, punto di presa, \texttt{DetachableJoint} \\
 \file{config/controllers.yaml} & controller di \texttt{ros2\_control}: broadcaster, base, braccio \\
 \file{config/localization.yaml} & EKF di \texttt{robot\_localization}: ruote e giroscopio (fase 6.1) \\
+\file{config/twist\_mux.yaml} & sorgenti dei comandi della base e loro priorit\`a \\
 \file{worlds/arena.sdf} & arena con due stanze e la porta chiusa dal muro \\
 \file{worlds/wall.sdf} & mondo con il muro davanti al robot (solo braccio) \\
 \file{models/wall/} & il muro con il marker (texture del modello \texttt{arucotag} del corso) \\
-\file{launch/gazebo.launch.py} & Gazebo, spawn, bridge, controller, avvio della simulazione \\
+\file{launch/gazebo.launch.py} & Gazebo, spawn, bridge, controller, EKF, \texttt{twist\_mux}, avvio della simulazione \\
 \midrule
 \multicolumn{2}{l}{\textbf{\texttt{husky\_ur\_control}}: il controllo del braccio} \\
 \file{launch/husky\_ur\_kdl.launch.py} & include il launch del robot e avvia il nodo \\
@@ -112,11 +113,10 @@ File & Ruolo \\
 \midrule
 \multicolumn{2}{l}{\textbf{\texttt{husky\_ur\_navigation}}: mappa e navigazione della base} \\
 \file{launch/husky\_slam.launch.py} & SLAM dell'arena, senza il muro \\
-\file{launch/husky\_navigation.launch.py} & Nav2 con mappa salvata e AMCL, o con SLAM (\texttt{use\_slam}); ponte, RViz \\
+\file{launch/husky\_navigation.launch.py} & Nav2 con mappa salvata e AMCL, o con SLAM (\texttt{use\_slam}); RViz \\
 \file{launch/mission.launch.py} & missione completa: simulazione, navigazione, allineamento, coordinatore \\
 \file{config/slam.yaml}, \file{navigation.yaml} & parametri del corso adattati all'Husky \\
 \file{maps/arena.pgm}, \file{arena.yaml} & mappa dell'arena \\
-\file{scripts/cmd\_vel\_relay.py} & ponte \topic{/cmd\_vel} $\to$ \topic{/platform/cmd\_vel\_unstamped} \\
 \file{scripts/blocked\_passage.py} & goal con rilevamento del passaggio bloccato (classe \texttt{BlockedPassageNavigator}) \\
 \file{src/laser\_align\_node.cpp} & allineamento con il lidar (classe \texttt{LaserAlignNode}) \\
 \file{scripts/mission\_coordinator.py} & coordinatore della missione (classe \texttt{MissionCoordinator}) \\
@@ -176,7 +176,8 @@ nodo di presa.}
     bridge del clock e dei sensori/pinza\\
     a spawn finito: \file{start\_simulation.py}\\
     \quad controller, detach, play\\
-    \file{magnet\_gripper.py} (pinza)};
+    \file{magnet\_gripper.py} (pinza)\\
+    EKF, \texttt{twist\_mux} (comandi della base)};
   \draw[arr] (k) -- (p); \draw[arr] (k) -- (g); \draw[arr] (k) -- (a);
   \draw[arr] (k.west) -| ($(a.west)+(-0.4,0)$) |- (gn.west);
   \draw[arr] (p) -- node[lbl, right]{parametri\\\texttt{payload\_*}} (n);
@@ -898,8 +899,9 @@ Launch & Cosa avvia \\
 \texttt{params\_file} (\file{config/navigation.yaml}), \texttt{use\_sim\_time}.
 \textbf{Azioni:} include \file{bringup\_launch.py} di \texttt{nav2\_bringup}
 (\texttt{map\_server}, AMCL, planner, controller, behavior, BT navigator,
-velocity smoother, waypoint follower, in un container); il nodo
-\texttt{cmd\_vel\_relay.py}; RViz con \file{rviz/navigation.rviz}. \\
+velocity smoother, waypoint follower, in un container); RViz con
+\file{rviz/navigation.rviz}. I comandi di Nav2 (\topic{/cmd\_vel}) vanno a
+\texttt{twist\_mux}, avviato con la simulazione. \\
 \bottomrule
 \end{longtable}
 }
@@ -912,7 +914,8 @@ velocity smoother, waypoint follower, in un container); il nodo
   \node[node, minimum width=2.8cm] (bp) at (0,0) {\texttt{blocked\_}\\\texttt{passage.py}};
   \node[node, minimum width=3.2cm] (bt) at (5.0,0) {\texttt{bt\_navigator}\\planner, controller};
   \node[node, minimum width=2.6cm] (vs) at (10.2,0) {\texttt{velocity\_}\\\texttt{smoother}};
-  \node[node, minimum width=2.6cm] (rel) at (10.2,-2.4) {\texttt{cmd\_vel\_relay}};
+  \node[node, minimum width=2.6cm] (rel) at (10.2,-2.4) {\texttt{twist\_mux}};
+  \node[box, minimum width=2.6cm] (kb) at (10.2,-4.6) {tastiera};
   \node[node, minimum width=3.0cm] (dd) at (5.0,-2.4) {\texttt{diff\_drive\_}\\\texttt{controller}};
   \node[node, minimum width=2.8cm] (la) at (0,-2.4) {\texttt{laser\_align\_}\\\texttt{node}};
   \node[node, minimum width=2.6cm] (amcl) at (5.0,2.2) {AMCL};
@@ -920,13 +923,16 @@ velocity smoother, waypoint follower, in un container); il nodo
   \draw[arr] (bp) -- node[lbl, above]{\topic{navigate\_}\\\topic{to\_pose}} (bt);
   \draw[darr] (bt) -- node[lbl, below]{feedback} (bp);
   \draw[arr] (bt) -- node[lbl, above]{\topic{/cmd\_vel\_nav}} (vs);
-  \draw[arr] (vs) -- node[lbl, right]{\topic{/cmd\_vel}} (rel);
-  \draw[arr] (rel) -- node[lbl, above]{\topic{/platform/}\\\topic{cmd\_vel\_unstamped}} (dd);
-  \draw[arr] (la) -- node[lbl, below]{stesso topic} (dd);
+  \draw[arr] (vs) -- node[lbl, right]{\topic{/cmd\_vel} (10)} (rel);
+  \draw[arr] (rel) -- node[lbl, above]{\topic{/platform/}\\\topic{cmd\_vel\_}\\\topic{unstamped}} (dd);
+  \draw[arr] (la.south) -- ++(0,-0.9) -| node[lbl, below, pos=0.25]{\topic{/platform/cmd\_vel\_align} (50)} ($(rel.south)+(-0.6,0)$);
+  \draw[arr] (kb) -- node[lbl, right]{\topic{/platform/}\\\topic{cmd\_vel\_teleop} (100)} (rel);
   \draw[arr] (amcl) -- node[lbl, right]{\texttt{map}$\to$\texttt{odom}} (bt);
   \draw[arr] (gc) -- node[lbl, left]{\fn{getGlobal}\\\fn{Costmap}} (bp);
 \end{tikzpicture}
-\caption{Comandi della base durante la navigazione. Il lidar
+\caption{Comandi della base. \texttt{twist\_mux} inoltra il comando della
+sorgente con la priorit\`a pi\`u alta (tra parentesi) tra quelle che hanno
+pubblicato negli ultimi 0{,}5~s. Il lidar
 (\topic{/platform/scan}) arriva ad AMCL, ai costmap e a
 \texttt{laser\_align\_node}; l'odometria (\topic{/platform/odom}) al BT
 navigator e al controller.}
@@ -943,7 +949,7 @@ navigator e al controller.}
 \midrule
 \texttt{use\_slam:=false} & \file{bringup\_launch.py} di Nav2 (\texttt{map\_server}, AMCL, server di Nav2), condizione \texttt{UnlessCondition} \\
 \texttt{use\_slam:=true} & gruppo con ambito con \file{husky\_slam.launch.py} (\texttt{rviz} falso, \texttt{world}, \texttt{remove\_wall}) e \file{navigation\_launch.py} di Nav2, condizione \texttt{IfCondition} \\
-sempre & \file{cmd\_vel\_relay.py}, RViz (se \texttt{rviz}) \\
+sempre & RViz (se \texttt{rviz}) \\
 \bottomrule
 \end{tabularx}
 \end{center}
@@ -977,17 +983,29 @@ L'IMU (\texttt{imu\_link}, 100~Hz) e la verit\`a di Gazebo
 in ROS con il bridge dei sensori; la verit\`a serve solo a misurare gli
 errori.
 
-\section{\texttt{cmd\_vel\_relay.py}}
+\section{I comandi della base: \texttt{twist\_mux}}
 
-Classe \texttt{CmdVelRelay} (\texttt{rclpy.node.Node}).
-\begin{itemize}[nosep]
-  \item \fn{\_\_init\_\_}: crea il publisher su
-        \topic{/platform/cmd\_vel\_unstamped} e il subscriber su
-        \topic{/cmd\_vel}, coda 10;
-  \item \fn{relay(msg)}: ripubblica il \texttt{Twist} ricevuto, identico;
-  \item \fn{main}: \fn{rclpy.init}, \fn{rclpy.spin} sul nodo,
-        \fn{rclpy.shutdown}.
-\end{itemize}
+Non \`e un nodo nostro: \`e \texttt{twist\_mux}, avviato da
+\file{gazebo.launch.py} con \file{config/twist\_mux.yaml} e con l'uscita
+\texttt{cmd\_vel\_out} rimappata su \topic{/platform/cmd\_vel\_unstamped}.
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{llX}
+\toprule
+\textbf{Ingresso} & \textbf{Priorit\`a} & \textbf{Chi pubblica} \\
+\midrule
+\topic{/platform/cmd\_vel\_teleop} & 100 & \texttt{teleop\_twist\_keyboard}, a mano \\
+\topic{/platform/cmd\_vel\_align} & 50 & \texttt{laser\_align\_node} (\texttt{cmd\_vel} rimappato da \file{mission.launch.py}) \\
+\topic{/cmd\_vel} & 10 & Nav2: \texttt{velocity\_smoother} e \texttt{behavior\_server} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Ogni ingresso ha un tempo massimo di 0{,}5~s: una sorgente che non pubblica da
+pi\`u di 0{,}5~s (tempo simulato, \texttt{use\_sim\_time}) non conta pi\`u, e
+vince la successiva. Senza sorgenti attive \texttt{twist\_mux} non pubblica,
+e il \texttt{diff\_drive\_controller} ferma la base dopo
+\texttt{cmd\_vel\_timeout} (0{,}5~s).
 
 \section{\texttt{blocked\_passage.py}}
 \label{sec:wf-blocked}
@@ -1453,10 +1471,28 @@ dai muri gi\`a posati, e le celle sconosciute entro
 \texttt{deposit\_margin}; tra i lati validi sceglie per (celle sconosciute,
 spazio fino a \texttt{deposit\_room}, lato preferito). \\
 \midrule
+\fn{wall\_face()} &
+Il segmento dell'ultima scansione pi\`u vicino al punto a
+\texttt{target\_distance} davanti alla base, entro 0{,}3~m, in
+\texttt{base\_footprint}, o \texttt{None}. \\
+\midrule
+\fn{wall\_lifted(face)} &
+Aspetta una scansione successiva (al massimo 5~s); falso se un segmento \`e
+entro \texttt{lift\_check\_distance} da \texttt{face}. \\
+\midrule
+\fn{let\_go()} &
+Pubblica su \topic{/arm/gripper/detach}, aspetta \texttt{detached} (al
+massimo 3~s), \fn{move\_arm}(osservazione). \\
+\midrule
+\fn{pick\_up()} &
+\fn{wall\_face}; \texttt{approach} e \texttt{grasp} fino a 3 tentativi
+(\texttt{for \dots\ else}); \texttt{attach}, \texttt{lift};
+\fn{wall\_lifted}. \\
+\midrule
 \fn{remove\_wall()} &
-\fn{deposit\_side}; \fn{move\_arm}(osservazione); \texttt{approach} e
-\texttt{grasp} fino a 3 tentativi (\texttt{for \dots\ else});
-\texttt{attach}, \texttt{lift}, \texttt{place} con il lato, \texttt{lower};
+\fn{deposit\_side}; \fn{move\_arm}(osservazione); \fn{pick\_up}, dopo un
+fallimento \fn{let\_go}, fino a \texttt{retries} volte;
+\texttt{place} con il lato, \texttt{lower};
 posizione di deposito da TF; \texttt{release}; osservazione e
 \texttt{travel}; \fn{wall\_placed}. \\
 \midrule

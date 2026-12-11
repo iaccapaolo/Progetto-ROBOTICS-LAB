@@ -93,6 +93,7 @@ Progetto-ROBOTICS-LAB/
     |-- husky_ur_description/ descrizione del robot, controller, mondi, launch
     |   |-- config/controllers.yaml
     |   |-- config/localization.yaml     EKF: ruote e giroscopio
+    |   |-- config/twist_mux.yaml        sorgenti dei comandi della base
     |   |-- launch/gazebo.launch.py      robot in Gazebo (come iiwa.launch.py)
     |   |-- models/wall/, wall_plain/    il muro, con e senza marker
     |   |-- models/                      arredi di warehouse (Gazebo Fuel)
@@ -125,7 +126,6 @@ Progetto-ROBOTICS-LAB/
         |-- launch/mission.launch.py            missione completa
         |-- maps/arena.pgm, arena.yaml          mappa dell'arena
         |-- rviz/                               viste del corso
-        |-- scripts/cmd_vel_relay.py            comandi di Nav2 alla base
         |-- scripts/blocked_passage.py          goal e passaggio bloccato
         |-- scripts/mission_coordinator.py      coordinatore della missione
         `-- src/laser_align_node.cpp            allineamento (action AlignBase)
